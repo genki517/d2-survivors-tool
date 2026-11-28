@@ -33,6 +33,7 @@
     ['masteries', '專精'],
     ['summoning skills', '召喚法術技能'],
     ['arctic blast', '極地寒風'],
+    ['strafe', '掃射'],
     ['raven', '掠鴉'],
     ['find potion', '尋找藥水'],
     ['find item', '尋找物品'],
@@ -69,6 +70,42 @@
   ];
 
   const V0_RULES = [
+    [/^(?:等級\s*)?(\d+)\s+Concentration\s+Aura\s+When\s+Equipped$/i, (m) =>
+      hasNum(m[1]) ? `裝備時賦予等級 ${m[1]} 專注靈氣` : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Redemption\s+Aura\s+When\s+Equipped$/i, (m) =>
+      hasNum(m[1]) ? `裝備時賦予等級 ${m[1]} 救贖靈氣` : null
+    ],
+    [
+      /^of\s+the\s+Bear\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*標記$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} Mark of the Bear`
+          : null
+    ],
+    [
+      /^of\s+the\s+Wolf\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*標記$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} Mark of the Wolf`
+          : null
+    ],
+    [
+      /^Wall\s+when\s+struck\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*火焰$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `被擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 火牆術`
+          : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Clay\s+Golem\s*\((\d+\/\d+)\s*(?:Charges|次)\)$/i, (m) =>
+      hasNum(m[1]) && hasNum(m[2]) ? `等級 ${m[1]} 黏土魔像 (${m[2]} 次)` : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Molten\s+Boulder\s*\((\d+\/\d+)\s*(?:Charges|次)\)$/i, (m) =>
+      hasNum(m[1]) && hasNum(m[2]) ? `等級 ${m[1]} 熔火巨石 (${m[2]} 次)` : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Twister\s*\((\d+\/\d+)\s*(?:Charges|次)\)$/i, (m) =>
+      hasNum(m[1]) && hasNum(m[2]) ? `等級 ${m[1]} 旋風術 (${m[2]} 次)` : null
+    ],
     [/^([+-]?\d+(?:\.\d+)?)\s+to\s+Monster\s+Defense\s+Per\s+Hit$/i, (m) =>
       hasNum(m[1]) ? `${m[1]} 擊中使怪物防禦` : null
     ],
@@ -692,6 +729,7 @@
     ['cold mastery', '冰寒專精'],
     ['masteries', '專精'],
     ['arctic blast', '極地寒風'],
+    ['strafe', '掃射'],
     ['raven', '掠鴉'],
     ['find potion', '尋找藥水'],
     ['find item', '尋找物品'],
@@ -848,7 +886,7 @@
   window.__D2IE_TEMPER_OBSERVER = observer;
 
   window.__D2IE_TEMPER_DICT_V0 = {
-    version: 'v0.15',
+    version: 'v0.16',
     rules: V0_RULES,
     phrases: V0_PHRASES,
     skills: V0_SKILLS,
