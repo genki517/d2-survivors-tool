@@ -70,6 +70,20 @@
   ];
 
   const V0_RULES = [
+    [
+      /^on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*龍捲風$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 龍捲風`
+          : null
+    ],
+    [
+      /^on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*淬毒$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 淬毒`
+          : null
+    ],
     [/^(?:等級\s*)?(\d+)\s+Concentration\s+Aura\s+When\s+Equipped$/i, (m) =>
       hasNum(m[1]) ? `裝備時賦予等級 ${m[1]} 專注靈氣` : null
     ],
@@ -886,7 +900,7 @@
   window.__D2IE_TEMPER_OBSERVER = observer;
 
   window.__D2IE_TEMPER_DICT_V0 = {
-    version: 'v0.16',
+    version: 'v0.17',
     rules: V0_RULES,
     phrases: V0_PHRASES,
     skills: V0_SKILLS,
