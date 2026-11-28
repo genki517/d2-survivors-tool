@@ -32,6 +32,7 @@
     ['cold mastery', '冰寒專精'],
     ['masteries', '專精'],
     ['summoning skills', '召喚法術技能'],
+    ['arctic blast', '極地寒風'],
     ['raven', '掠鴉'],
     ['find potion', '尋找藥水'],
     ['find item', '尋找物品'],
@@ -68,6 +69,79 @@
   ];
 
   const V0_RULES = [
+    [/^([+-]?\d+(?:\.\d+)?)\s+to\s+Monster\s+Defense\s+Per\s+Hit$/i, (m) =>
+      hasNum(m[1]) ? `${m[1]} 擊中使怪物防禦` : null
+    ],
+    [
+      /^Damage\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*Amplify$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 傷害加深`
+          : null
+    ],
+    [
+      /^Bolt\s+on\s+attack\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*電荷$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `攻擊時有 ${m[1]}% 機率施展等級 ${m[2]} 電能彈`
+          : null
+    ],
+    [
+      /^Tap\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*生命$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 偷取生命`
+          : null
+    ],
+    [
+      /^when\s+struck\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*影散$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `被擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 影散`
+          : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Might\s+Aura\s+When\s+Equipped$/i, (m) =>
+      hasNum(m[1]) ? `裝備時賦予等級 ${m[1]} 力量靈氣` : null
+    ],
+    [
+      /^Explosion\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*毒素$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 毒爆`
+          : null
+    ],
+    [
+      /^Nova\s+when\s+struck\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*毒素$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `被擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 劇毒新星`
+          : null
+    ],
+    [/^(?:等級\s*)?(\d+)\s+Poison\s+Creeper\s*\((\d+\/\d+)\s*(?:Charges|次)\)$/i, (m) =>
+      hasNum(m[1]) && hasNum(m[2]) ? `等級 ${m[1]} 劇毒藤蔓 (${m[2]} 次)` : null
+    ],
+    [
+      /^on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*旋風術$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 旋風術`
+          : null
+    ],
+    [
+      /^of\s+Speed\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*爆發$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 速度爆發`
+          : null
+    ],
+    [/^Piercing\s+Attack$/i, () => '穿透攻擊'],
+    [
+      /^Nova\s+when\s+you\s+Kill\s+an\s+Enemy\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*毒素$/i,
+      (m) =>
+        hasNum(m[1]) && hasNum(m[2])
+          ? `當你殺敵時有 ${m[1]}% 機率施展等級 ${m[2]} 劇毒新星`
+          : null
+    ],
     [/^(?:等級\s*)?(\d+)\s+Resist\s+Fire\s+Aura\s+When\s+Equipped$/i, (m) =>
       hasNum(m[1]) ? `裝備時賦予等級 ${m[1]} 抗火靈氣` : null
     ],
@@ -120,13 +194,6 @@
           : null
     ],
     [
-      /^Damage\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*Amplify$/i,
-      (m) =>
-        hasNum(m[1]) && hasNum(m[2])
-          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 傷害加深`
-          : null
-    ],
-    [
       /^Ball\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*火焰$/i,
       (m) =>
         hasNum(m[1]) && hasNum(m[2])
@@ -138,13 +205,6 @@
       (m) =>
         hasNum(m[1]) && hasNum(m[2])
           ? `被擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 熾烈之徑`
-          : null
-    ],
-    [
-      /^Tap\s+on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*生命$/i,
-      (m) =>
-        hasNum(m[1]) && hasNum(m[2])
-          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 偷取生命`
           : null
     ],
     [
@@ -379,13 +439,6 @@
       (m) =>
         hasNum(m[1]) && hasNum(m[2])
           ? `被擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 削弱`
-          : null
-    ],
-    [
-      /^on\s+striking\s+.*?(\d+(?:\.\d+)?)\s*%\s*機率施展等級\s*(\d+)\s*旋風術$/i,
-      (m) =>
-        hasNum(m[1]) && hasNum(m[2])
-          ? `擊中時有 ${m[1]}% 機率施展等級 ${m[2]} 旋風術`
           : null
     ],
     [
@@ -638,6 +691,7 @@
     ['lightning mastery', '閃電專精'],
     ['cold mastery', '冰寒專精'],
     ['masteries', '專精'],
+    ['arctic blast', '極地寒風'],
     ['raven', '掠鴉'],
     ['find potion', '尋找藥水'],
     ['find item', '尋找物品'],
@@ -794,7 +848,7 @@
   window.__D2IE_TEMPER_OBSERVER = observer;
 
   window.__D2IE_TEMPER_DICT_V0 = {
-    version: 'v0.14',
+    version: 'v0.15',
     rules: V0_RULES,
     phrases: V0_PHRASES,
     skills: V0_SKILLS,
