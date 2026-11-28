@@ -2,7 +2,7 @@ void (function D2MOD_SHINRA_DUAL() {
   if (window.__D2MOD_SHINRA_LOADED) return;
   window.__D2MOD_SHINRA_LOADED = true;
 
-  const VER = 'V1';
+  const VER = 'V2';
   const NAME = '神羅天征';
   const DIST = 200;
   const ANGLE = 0;
