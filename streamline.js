@@ -1,15 +1,37 @@
-void (function D2MOD_V7_LITE() {
+void (function D2MOD_V8_LITE() {
 if (window.__D2MOD_V7_LOADED) return;
 window.__D2MOD_V7_LOADED = true;
 
-const D2ZH_VERSION = 'V7大神精簡版';
+const D2ZH_VERSION = 'V8大神精簡版';
 window.__D2ZH_VERSION = D2ZH_VERSION;
 const D2ED_TEMPER_DICT_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/temper-dict.js';
+const D2ED_SHINRA_MOD_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/god.js';
+const D2ED_PULL_MOD_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/pick.js';
 const UI_FONT = '"Microsoft JhengHei UI", "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", sans-serif';
 const D2ED = {
 player: null, extras: null, world: null, build: null,
 added: new WeakMap(), changed: new WeakMap(), kept: new WeakSet(),
-button: null, anchorBtn: null, panel: null, presetName: ''
+button: null, anchorBtn: null, panel: null, presetName: '',
+el: null, render: null, toast: null, inRun: null, readSave: null, syncLinkedState: null,
+mod: {
+sections: [],
+anchorHandler: null,
+anchorStateGetter: null,
+registerSection(fn) {
+if (typeof fn === 'function' && !this.sections.includes(fn)) {
+this.sections.push(fn);
+if (D2ED.panel && typeof d2edRender === 'function') d2edRender();
+}
+},
+setAnchorHandler(fn) {
+this.anchorHandler = typeof fn === 'function' ? fn : null;
+if (typeof d2edSyncLinkedState === 'function') d2edSyncLinkedState();
+},
+setAnchorStateGetter(fn) {
+this.anchorStateGetter = typeof fn === 'function' ? fn : null;
+if (typeof d2edSyncLinkedState === 'function') d2edSyncLinkedState();
+}
+}
 };
 const D2ED_SAVE_KEY = 'd2-survivors/save/v1';
 const D2ED_ELEMENTS = ['fire', 'cold', 'lightning', 'poison', 'magic'];
@@ -528,260 +550,6 @@ d2edEl('div', { class: 'd2ed-row' }, d2edEl('button', { type: 'button', class: o
 d2edEl('span', { class: 'd2ed-note', style: 'align-self: center' }, on ? '目前：開啟' : '目前：關閉')));
 }
 
-// === 吞天：將地上道具與未開啟寶箱拉到角色腳邊（含自動吸取開關與獨立自動清藍裝開關） ===
-const D2ED_ENDPULL_KEY = 'd2ed:endPull';
-const D2ED_CLEANBLUE_KEY = 'd2ed:autoCleanBlue';
-const d2edBlueProtectedIds = new Set();
-
-function d2edEndPullOn() {
-try { return localStorage.getItem(D2ED_ENDPULL_KEY) !== '0'; } catch (_) { return true; }
-}
-function d2edCleanBlueOn() {
-try { return localStorage.getItem(D2ED_CLEANBLUE_KEY) === '1'; } catch (_) { return false; }
-}
-function d2edResolveBlueInvCtx() {
-const w = D2ED.world || window.__foundWorld || null;
-const g = (typeof D2GAME !== 'undefined' && D2GAME.game) || (w && w.game) || null;
-if (g && g.save && g.save.inventoryByClass && g.kit && g.kit.id) {
-const kitId = g.kit.id;
-const arr = g.save.inventoryByClass[kitId];
-if (Array.isArray(arr)) return { source: 'game.save', save: g.save, kitId, inv: arr, game: g };
-}
-if (w && w.save && w.save.inventoryByClass) {
-const kitId = (w.player && (w.player.cls || (w.player.kit && w.player.kit.id))) || Object.keys(w.save.inventoryByClass)[0];
-if (kitId && Array.isArray(w.save.inventoryByClass[kitId])) {
-return { source: 'world.save', save: w.save, kitId, inv: w.save.inventoryByClass[kitId], game: g };
-}
-}
-const lsSave = d2edReadSave();
-if (lsSave && lsSave.inventoryByClass && typeof lsSave.inventoryByClass === 'object') {
-const clsGuess = (D2ED.player && D2ED.player.cls)
-|| (w && w.player && (w.player.cls || (w.player.kit && w.player.kit.id)))
-|| lsSave.lastClass || lsSave.activeClass || Object.keys(lsSave.inventoryByClass)[0];
-if (clsGuess && Array.isArray(lsSave.inventoryByClass[clsGuess])) {
-return { source: 'localStorage', save: lsSave, kitId: clsGuess, inv: lsSave.inventoryByClass[clsGuess], game: g };
-}
-}
-return null;
-}
-function d2edSnapshotBlueInventory() {
-d2edBlueProtectedIds.clear();
-const ctx = d2edResolveBlueInvCtx();
-if (!ctx) return 0;
-for (const it of ctx.inv) {
-if (it && it.id) d2edBlueProtectedIds.add(it.id);
-}
-return d2edBlueProtectedIds.size;
-}
-if (d2edCleanBlueOn()) {
-setTimeout(d2edSnapshotBlueInventory, 800);
-}
-function d2edCalcBlueSellGold(item, save) {
-const lvl = Math.max(1, Number(item.level) || 1);
-const sellRank = (save && save.ranks && Number(save.ranks.sellPrice)) || 0;
-const baseGold = Math.max(5, Math.round(lvl * 12));
-return Math.round(baseGold * (1 + sellRank * 0.1));
-}
-function d2edCleanBlueItems(respectWhitelist = true) {
-const ctx = d2edResolveBlueInvCtx();
-if (!ctx) return { sold: 0, gold: 0, ready: false };
-const { source, save, kitId, inv, game } = ctx;
-let sold = 0;
-let gold = 0;
-const runClean = () => {
-for (let i = inv.length - 1; i >= 0; i--) {
-const it = inv[i];
-if (!it || typeof it !== 'object') continue;
-if (it.rarity !== 'magic') continue;
-if (it.type === 'quest' || it.type === 'essence') continue;
-if (respectWhitelist && it.id && d2edBlueProtectedIds.has(it.id)) continue;
-gold += d2edCalcBlueSellGold(it, save);
-inv.splice(i, 1);
-sold++;
-}
-if (sold > 0) {
-const lsSave = d2edReadSave();
-const targetSave = save || lsSave;
-if (targetSave && typeof targetSave === 'object') {
-targetSave.gold = (Number(targetSave.gold) || 0) + gold;
-try { localStorage.setItem(D2ED_SAVE_KEY, JSON.stringify(targetSave)); } catch (_) {}
-}
-if (lsSave && lsSave !== targetSave && typeof lsSave === 'object') {
-lsSave.gold = (Number(lsSave.gold) || 0) + gold;
-if (lsSave.inventoryByClass && Array.isArray(lsSave.inventoryByClass[kitId])) {
-const idsInInv = new Set(inv.map(x => x && x.id).filter(Boolean));
-lsSave.inventoryByClass[kitId] = lsSave.inventoryByClass[kitId].filter(x => {
-if (!x || x.rarity !== 'magic') return true;
-if (respectWhitelist && x.id && d2edBlueProtectedIds.has(x.id)) return true;
-return idsInInv.has(x.id);
-});
-}
-try { localStorage.setItem(D2ED_SAVE_KEY, JSON.stringify(lsSave)); } catch (_) {}
-}
-const w = D2ED.world || window.__foundWorld;
-if (w && w.player && typeof w.player.gold === 'number') {
-w.player.gold += gold;
-}
-}
-};
-if (game && typeof game.changeGear === 'function' && source === 'game.save') {
-game.changeGear(kitId, runClean);
-} else {
-runClean();
-}
-return { sold, gold, ready: true };
-}
-function d2edPullItemsToPlayer() {
-const w = D2ED.world || window.__foundWorld;
-if (!w?.pickups || !w?.player) return { items: 0, chests: 0, total: 0 };
-let items = 0;
-let chests = 0;
-for (const p of w.pickups) {
-if (!p || p.dead) continue;
-if (p.kind === 'item') {
-p.x = w.player.x + (Math.random() - 0.5) * 16;
-p.y = w.player.y + (Math.random() - 0.5) * 16;
-items++;
-} else if (p.kind === 'chest') {
-p.x = w.player.x + (Math.random() - 0.5) * 20;
-p.y = w.player.y + (Math.random() - 0.5) * 20;
-chests++;
-}
-}
-return { items, chests, total: items + chests };
-}
-setInterval(() => {
-if (!d2edInRun()) return;
-if (d2edEndPullOn()) d2edPullItemsToPlayer();
-if (d2edCleanBlueOn()) d2edCleanBlueItems(true);
-}, 1000);
-
-function d2edEndPullSection() {
-const on = d2edEndPullOn();
-const blueOn = d2edCleanBlueOn();
-const toggle = () => {
-try { localStorage.setItem(D2ED_ENDPULL_KEY, on ? '0' : '1'); } catch (e) { alert('無法儲存設定：' + e); return; }
-d2edRender(); d2edToast(on ? '自動吞天已關閉' : '自動吞天已開啟');
-};
-const pullNow = () => {
-const res = d2edPullItemsToPlayer();
-d2edToast(res.total ? `已吞天 ${res.items} 物 / ${res.chests} 箱` : '目前沒有可吞天的道具或寶箱');
-};
-const toggleBlue = () => {
-const next = !blueOn;
-try { localStorage.setItem(D2ED_CLEANBLUE_KEY, next ? '1' : '0'); } catch (e) { alert('無法儲存設定：' + e); return; }
-if (next) {
-const kept = d2edSnapshotBlueInventory();
-d2edRender();
-d2edToast(`自動清藍裝已開啟（已保護包包原有 ${kept} 件物品）`);
-} else {
-d2edBlueProtectedIds.clear();
-d2edRender();
-d2edToast('自動清藍裝已關閉');
-}
-};
-return d2edEl('section', { class: 'd2ed-sec' }, d2edEl('h3', {}, '吞天（自動吸物與寶箱）'),
-d2edEl('p', { class: 'd2ed-note' }, '開啟後每秒自動把地上裝備與未開啟寶箱拉到腳邊；可獨立開啟「自動清藍裝」，開啟瞬間會保護包包原有藍裝，僅將之後新撿到的藍裝自動賣出換成金幣。'),
-d2edEl('div', { class: 'd2ed-row', style: 'align-items: center; flex-wrap: wrap' },
-d2edEl('button', { type: 'button', class: on ? '' : 'd2ed-main', onclick: toggle }, on ? '關閉自動吞天' : '開啟自動吞天'),
-d2edEl('button', { type: 'button', onclick: pullNow }, '立即吞天'),
-d2edEl('button', {
-type: 'button',
-style: blueOn
-? 'padding: 2px 8px; font-size: 12px; background: #3b528c; border-color: #7da0f5; color: #fff;'
-: 'padding: 2px 8px; font-size: 12px; background: #1c2536; border-color: #4e6399; color: #8f9cff;',
-onclick: toggleBlue
-}, blueOn ? '自動清藍：開' : '自動清藍：關'),
-d2edEl('span', { class: 'd2ed-note', style: 'align-self: center' }, `吞天：${on ? '開' : '關'}`)));
-}
-
-// === 神羅天征 V1：鎖定世界座標點，第一次吸怪自動記住，按「定點」可重新記住目前角色右邊 200 座標 ===
-const D2ED_SHINRA_VER = 'V1';
-const D2ED_SHINRA_AUTO_KEY = 'd2ed:神羅天征Auto';
-const D2ED_SHINRA_DIST = 200;
-const D2ED_SHINRA_ANGLE = 0;
-let d2edShinraAnchor = null;
-
-function d2edShinraWorld() {
-const w = D2ED.world || window.__foundWorld;
-return w?.enemies && w?.player ? w : null;
-}
-
-function d2edShinraAutoOn() {
-try { return localStorage.getItem(D2ED_SHINRA_AUTO_KEY) === '1'; } catch (_) { return false; }
-}
-
-function d2edSetShinraAnchor(dist = D2ED_SHINRA_DIST, angle = D2ED_SHINRA_ANGLE) {
-const w = d2edShinraWorld();
-if (!w?.player) return null;
-d2edShinraAnchor = {
-x: w.player.x + Math.cos(angle) * dist,
-y: w.player.y + Math.sin(angle) * dist
-};
-if (typeof d2edSyncAnchorLabel === 'function') d2edSyncAnchorLabel();
-return d2edShinraAnchor;
-}
-
-function d2edPullEnemiesToAnchor(dist = D2ED_SHINRA_DIST, angle = D2ED_SHINRA_ANGLE, forceNewAnchor = false) {
-const w = d2edShinraWorld();
-if (!w) return { pulled: 0, ready: false, lockedNow: false, anchor: d2edShinraAnchor };
-
-let lockedNow = false;
-let anchor = d2edShinraAnchor;
-if (forceNewAnchor) {
-anchor = d2edSetShinraAnchor(dist, angle);
-lockedNow = !!anchor;
-} else if (!anchor) {
-anchor = d2edSetShinraAnchor(dist, angle);
-lockedNow = !!anchor;
-}
-if (!anchor) return { pulled: 0, ready: false, lockedNow: false, anchor: null };
-
-let pulled = 0;
-for (const e of w.enemies) {
-if (!e || typeof e.x !== 'number' || typeof e.y !== 'number') continue;
-if (e.dead || (typeof e.hp === 'number' && e.hp <= 0)) continue;
-
-e.x = anchor.x;
-e.y = anchor.y;
-pulled++;
-}
-return { pulled, ready: true, lockedNow, anchor };
-}
-
-setInterval(() => {
-if (d2edShinraAutoOn() && d2edInRun()) d2edPullEnemiesToAnchor(D2ED_SHINRA_DIST, D2ED_SHINRA_ANGLE, false);
-}, 1000);
-
-function d2edShinraSection() {
-const on = d2edShinraAutoOn();
-const toggle = () => {
-try { localStorage.setItem(D2ED_SHINRA_AUTO_KEY, on ? '0' : '1'); } catch (e) { alert('無法儲存設定：' + e); return; }
-d2edRender(); d2edToast(on ? '自動神羅天征已關閉' : '自動神羅天征已開啟');
-};
-const reAnchorPull = () => {
-const res = d2edPullEnemiesToAnchor(D2ED_SHINRA_DIST, D2ED_SHINRA_ANGLE, true);
-d2edRender();
-d2edToast(!res.ready ? '尚未抓到怪物或角色資料' : `已定點（右200）並吸取 ${res.pulled} 隻怪`);
-};
-const pullNow = () => {
-const res = d2edPullEnemiesToAnchor(D2ED_SHINRA_DIST, D2ED_SHINRA_ANGLE, false);
-d2edRender();
-d2edToast(!res.ready ? '尚未抓到怪物或角色資料' : res.pulled ? `神羅天征已吸取 ${res.pulled} 隻怪` : '目前沒有可吸取的怪物');
-};
-const anchorInfo = d2edShinraAnchor
-? `已鎖定座標 (${d2edShinraAnchor.x.toFixed(0)}, ${d2edShinraAnchor.y.toFixed(0)})`
-: '尚未鎖定座標（首次吸怪將自動記住目前角色右邊 200）';
-return d2edEl('section', { class: 'd2ed-sec' }, d2edEl('h3', {}, `神羅天征（${D2ED_SHINRA_VER} 鎖定座標吸怪）`),
-d2edEl('p', { class: 'd2ed-note' }, `${anchorInfo}。人物走動時怪物仍吸往已鎖定座標；點「定點」可重新記住目前角色右邊 ${D2ED_SHINRA_DIST} 距離的位置並吸怪。`),
-d2edEl('div', { class: 'd2ed-row' },
-d2edEl('button', { type: 'button', class: on ? '' : 'd2ed-main', onclick: toggle }, on ? '關閉自動神羅天征' : '開啟自動神羅天征'),
-d2edEl('button', { type: 'button', onclick: reAnchorPull }, '定點並吸怪'),
-d2edEl('button', { type: 'button', onclick: pullNow }, '立即吸怪'),
-d2edEl('span', { class: 'd2ed-note', style: 'align-self: center' }, on ? '自動：開' : '自動：關')));
-}
-
-// === 裝備修改（升級為圖 2 樣式：暗金框、左右分欄、指定強化與詞綴／數值調整） ===
 const D2GAME = { proto: null, game: null, tries: 0 };
 const D2FORGE_KEY = 'd2zh:forgeSure';
 const D2FORGE_SHOW = true;
@@ -1699,10 +1467,16 @@ function d2edRender() {
 const body = D2ED.panel && D2ED.panel.querySelector('.d2ed-body');
 if (!body) return;
 const inRun = !document.body.classList.contains('no-run');
-const sections = d2edUnlocked()
-? [inRun ? d2edRunSection() : d2edSaveSection(), d2edForgeSection(), d2edShardSection(), d2edEndPullSection(), d2edShinraSection()]
-: [d2edLockSection(), d2edForgeSection(), d2edShardSection(), d2edEndPullSection(), d2edShinraSection()];
-body.replaceChildren(...sections);
+const baseSections = d2edUnlocked()
+? [inRun ? d2edRunSection() : d2edSaveSection(), d2edForgeSection(), d2edShardSection()]
+: [d2edLockSection(), d2edForgeSection(), d2edShardSection()];
+const modSections = D2ED.mod.sections.map(fn => {
+try { return fn(); } catch (err) {
+console.warn('[大神系統] 模組區塊渲染失敗：', err);
+return null;
+}
+}).filter(Boolean);
+body.replaceChildren(...baseSections, ...modSections);
 }
 
 function d2edOpen() {
@@ -1733,9 +1507,7 @@ d2edOpen();
 }
 }
 
-// === 大神系統按鈕 + 神羅天征「定點」按鈕連動（定點怪物座標） ===
 const D2ED_SYS_POS_KEY = 'd2ed:大神系統Pos';
-const BTN_GAP = 6;
 const PAIR_GAP = 4;
 let anchorTempText = '';
 let anchorTempTimer = null;
@@ -1748,11 +1520,12 @@ D2ED.anchorBtn.textContent = anchorTempText || '定點';
 
 function d2edSyncLinkedState() {
 const open = !!D2ED.panel;
+const hasAnchor = typeof D2ED.mod.anchorStateGetter === 'function' ? !!D2ED.mod.anchorStateGetter() : false;
 if (D2ED.button) {
 D2ED.button.style.borderColor = open ? '#f0c94a' : '#8f743e';
 }
 if (D2ED.anchorBtn) {
-D2ED.anchorBtn.style.borderColor = open ? '#f0c94a' : (d2edShinraAnchor ? '#68d391' : '#c7a45f');
+D2ED.anchorBtn.style.borderColor = open ? '#f0c94a' : (hasAnchor ? '#68d391' : '#c7a45f');
 }
 d2edSyncAnchorLabel();
 }
@@ -1907,12 +1680,22 @@ if (suppressTap) return;
 d2edTogglePanel();
 });
 
-// 定點按鈕：定點怪物座標（記住目前角色右邊 200 座標並吸怪）+ 連動大神系統狀態
 ab.addEventListener('click', (e) => {
 e.preventDefault();
 e.stopPropagation();
-const res = d2edPullEnemiesToAnchor(D2ED_SHINRA_DIST, D2ED_SHINRA_ANGLE, true);
-anchorTempText = !res.ready ? '未抓到' : `定點(${res.pulled})`;
+const handler = D2ED.mod.anchorHandler;
+if (typeof handler !== 'function') {
+anchorTempText = '未載入';
+d2edSyncLinkedState();
+clearTimeout(anchorTempTimer);
+anchorTempTimer = setTimeout(() => {
+anchorTempText = '';
+d2edSyncAnchorLabel();
+}, 1000);
+return;
+}
+const res = handler() || {};
+anchorTempText = !res.ready ? '未抓到' : `定點(${res.pulled ?? 0})`;
 d2edSyncLinkedState();
 clearTimeout(anchorTempTimer);
 anchorTempTimer = setTimeout(() => {
@@ -1935,39 +1718,38 @@ if (p) applyLinkedPairCoords(p.bLeft, p.bTop, p.aLeft, p.aTop);
 requestAnimationFrame(d2edPlaceButton);
 }
 
-async function d2edLoadTemperDict(dictUrl = D2ED_TEMPER_DICT_URL) {
-const url = String(dictUrl || '').trim();
-if (!/^https?:\/\//i.test(url)) return false;
-const target = `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+async function d2edLoadRemoteScript(url, label) {
+const cleanUrl = String(url || '').trim();
+if (!/^https?:\/\//i.test(cleanUrl)) return false;
+const target = `${cleanUrl}${cleanUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
 try {
 const res = await fetch(target, { cache: 'no-store' });
 if (!res.ok) throw new Error('HTTP ' + res.status);
 const code = await res.text();
-new Function(code)();
-console.log('[大神系統] temper-dict.js 已載入');
+eval(code);
+console.log(`[大神系統] ${label} 已載入`);
 return true;
 } catch (err) {
-console.warn('[大神系統] temper-dict.js 載入失敗：', err);
+console.warn(`[大神系統] ${label} 載入失敗：`, err);
 return false;
 }
 }
 
 function d2edInstall() {
+D2ED.el = d2edEl;
+D2ED.render = d2edRender;
+D2ED.toast = d2edToast;
+D2ED.inRun = d2edInRun;
+D2ED.readSave = d2edReadSave;
+D2ED.syncLinkedState = d2edSyncLinkedState;
 window.__D2ED = D2ED;
 d2edBuildInstall();
 d2ecWorldInstall();
 d2gameInstall();
-d2edLoadTemperDict();
+d2edLoadRemoteScript(D2ED_TEMPER_DICT_URL, 'temper-dict.js');
+d2edLoadRemoteScript(D2ED_SHINRA_MOD_URL, '神羅天征模組');
+d2edLoadRemoteScript(D2ED_PULL_MOD_URL, '吞天模組');
 D2ED.forge = { game: D2GAME, show: d2ieShow, entries: d2ieEntries, select: d2ieSelect, lines: d2ieAnvilLines };
-D2ED.shinra = {
-version: D2ED_SHINRA_VER,
-dist: D2ED_SHINRA_DIST,
-angle: D2ED_SHINRA_ANGLE,
-setAnchor: d2edSetShinraAnchor,
-getAnchor: () => d2edShinraAnchor,
-pull: d2edPullEnemiesToAnchor,
-autoOn: d2edShinraAutoOn
-};
 d2edKeepLeaderboardOff();
 
 const rawGet = WeakMap.prototype.get;
