@@ -2,7 +2,7 @@ void (function D2MOD_V8_LITE() {
 if (window.__D2MOD_V7_LOADED) return;
 window.__D2MOD_V7_LOADED = true;
 
-const D2ZH_VERSION = 'V8大神精簡版';
+const D2ZH_VERSION = 'V9大神精簡版';
 window.__D2ZH_VERSION = D2ZH_VERSION;
 const D2ED_TEMPER_DICT_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/temper-dict.js';
 const D2ED_SHINRA_MOD_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/god.js';
@@ -1463,6 +1463,393 @@ d2edEl('button', { type: 'button', onclick: close }, '取消'))));
 card.append(modal);
 }
 
+/* ================= 模組化爬塔助手（V0） ================= */
+const D2ED_TOWER_MOD_URL = 'https://raw.githubusercontent.com/genki517/d2-survivors-tool/refs/heads/main/red.js';
+
+function d2edTowerInstall() {
+if (window.TowerHelperV0) return window.TowerHelperV0;
+
+const config = {
+intervalMs: 1500,
+moveWaitMs: 2500,
+cooldownMs: 3000,
+showMarker: true
+};
+
+let timer = null;
+let moveTimer = null;
+let cooldownTimer = null;
+let markerTimer = null;
+let busy = false;
+let windowOpen = false;
+let lastPortalUid = null;
+let uiRefs = null;
+let onMouseMove = null;
+let onMouseUp = null;
+
+function clearPendingTimers() {
+if (timer) { clearInterval(timer); timer = null; }
+if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
+if (cooldownTimer) { clearTimeout(cooldownTimer); cooldownTimer = null; }
+if (markerTimer) { clearTimeout(markerTimer); markerTimer = null; }
+}
+
+function setStatus(text) {
+if (uiRefs && uiRefs.statusEl) {
+uiRefs.statusEl.textContent = text;
+}
+console.log('[爬塔助手]', text);
+}
+
+function syncPanelButtons() {
+if (D2ED.panel && typeof d2edRender === 'function') d2edRender();
+}
+
+function refreshRunningState() {
+const running = Boolean(timer);
+if (uiRefs) {
+uiRefs.toggleBtn.textContent = running ? '停止巡檢' : '啟動巡檢';
+uiRefs.toggleBtn.style.background = running ? '#b91c1c' : '#15803d';
+uiRefs.stateBadge.textContent = running ? '運行中' : '已停止';
+uiRefs.stateBadge.style.color = running ? '#4ade80' : '#fca5a5';
+}
+syncPanelButtons();
+}
+
+function getMainCanvas() {
+const canvases = [...document.querySelectorAll('canvas')].filter(c => {
+const r = c.getBoundingClientRect();
+return r.width > 100 && r.height > 100;
+});
+return canvases[canvases.length - 1] || document.querySelector('canvas');
+}
+
+function findRedPortal() {
+const g = window.d2Game || (D2GAME && D2GAME.game) || null;
+const list = (g && g.world && g.world.missiles) || [];
+return list.find(m => m && m.dead === false && m.duration === Infinity && m.cue === true)
+|| list.find(m => m && m.dead === false && m.duration === Infinity)
+|| null;
+}
+
+function findPlayer() {
+const g = window.d2Game || (D2GAME && D2GAME.game) || null;
+const w = (g && (g.world || g)) || D2ED.world || null;
+if (w) {
+const found = w.player || (g && g.player) || w.hero ||
+(Array.isArray(w.entities) ? w.entities.find(e => e && (e.isPlayer || e.type === 'player')) : null);
+if (found) return found;
+}
+return D2ED.player || null;
+}
+
+function teleportToPortal(portal) {
+const player = findPlayer();
+if (!player || !portal) return false;
+
+let moved = false;
+if (typeof portal.x === 'number' && typeof player.x === 'number') {
+player.x = portal.x;
+moved = true;
+}
+if (typeof portal.y === 'number' && typeof player.y === 'number') {
+player.y = portal.y;
+moved = true;
+}
+if (player.sprite && portal.sprite && typeof player.sprite.x === 'number' && typeof portal.sprite.x === 'number') {
+player.sprite.x = portal.sprite.x;
+player.sprite.y = portal.sprite.y;
+moved = true;
+}
+return moved;
+}
+
+function sendKeyR(canvas) {
+canvas?.focus?.();
+const rProps = {
+bubbles: true,
+cancelable: true,
+key: 'r',
+code: 'KeyR',
+keyCode: 82,
+which: 82
+};
+[canvas, document.activeElement, document, window].filter(Boolean).forEach(el => {
+try {
+el.dispatchEvent(new KeyboardEvent('keydown', rProps));
+el.dispatchEvent(new KeyboardEvent('keypress', { ...rProps, charCode: 82 }));
+el.dispatchEvent(new KeyboardEvent('keyup', rProps));
+} catch (_) {}
+});
+}
+
+function removeMarker() {
+if (markerTimer) { clearTimeout(markerTimer); markerTimer = null; }
+document.getElementById('tower-v0-marker')?.remove();
+}
+
+function showMarker(sx, sy) {
+if (!config.showMarker || !windowOpen) return;
+removeMarker();
+const box = document.createElement('div');
+box.id = 'tower-v0-marker';
+box.style.cssText = `
+position: fixed; left: ${sx - 20}px; top: ${sy - 20}px;
+width: 40px; height: 40px; border: 4px solid #00ff00;
+background: rgba(0, 255, 0, 0.18); border-radius: 50%;
+pointer-events: none; z-index: 2147483647;
+`;
+document.documentElement.appendChild(box);
+markerTimer = setTimeout(() => {
+markerTimer = null;
+box.remove();
+}, 2200);
+}
+
+function runCycle() {
+if (busy || !timer || !windowOpen) return;
+
+const portal = findRedPortal();
+if (!portal) {
+lastPortalUid = null;
+return;
+}
+
+const uid = portal.sprite?.uid || `${Math.round(portal.x)}_${Math.round(portal.y)}`;
+if (uid === lastPortalUid) return;
+
+busy = true;
+lastPortalUid = uid;
+
+const mainCanvas = getMainCanvas();
+const rect = mainCanvas
+? mainCanvas.getBoundingClientRect()
+: { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+
+let sx = 314, sy = 364;
+if (portal.sprite && portal.sprite.getGlobalPosition) {
+const gp = portal.sprite.getGlobalPosition();
+sx = Math.round(rect.left + gp.x);
+sy = Math.round(rect.top + gp.y);
+}
+
+showMarker(sx, sy);
+const moved = teleportToPortal(portal);
+setStatus(
+moved
+? `已瞬移至紅門 (${Math.round(portal.x)}, ${Math.round(portal.y)})，${config.moveWaitMs}ms 後按 R`
+: `未找到角色座標，${config.moveWaitMs}ms 後直接按 R`
+);
+
+moveTimer = setTimeout(() => {
+moveTimer = null;
+if (!timer || !windowOpen) {
+busy = false;
+return;
+}
+sendKeyR(mainCanvas);
+setStatus('已送出 R 鍵，冷卻中');
+cooldownTimer = setTimeout(() => {
+cooldownTimer = null;
+busy = false;
+if (timer && windowOpen) setStatus('等待紅門出現...');
+}, config.cooldownMs);
+}, config.moveWaitMs);
+}
+
+function createWindow() {
+destroyWindowOnly();
+windowOpen = true;
+
+const panel = document.createElement('div');
+panel.id = 'tower-v0-panel';
+panel.style.cssText = `
+position: fixed; top: 80px; right: 20px; width: 228px;
+background: rgba(17, 24, 39, 0.94); color: #f3f4f6;
+border: 1px solid #4b5563; border-radius: 8px;
+box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+font-family: ${UI_FONT}; font-size: 12px;
+z-index: 2147483646; user-select: none;
+`;
+
+panel.innerHTML = `
+<div id="tower-v0-header" style="
+display: flex; align-items: center; justify-content: space-between;
+padding: 8px 10px; background: #1f2937; border-bottom: 1px solid #374151;
+border-radius: 8px 8px 0 0; cursor: move; font-weight: bold;
+">
+<span>爬塔助手</span>
+<span id="tower-v0-badge" style="color: ${timer ? '#4ade80' : '#fca5a5'};">${timer ? '運行中' : '已停止'}</span>
+</div>
+<div style="padding: 10px; display: flex; flex-direction: column; gap: 8px;">
+<div style="display: flex; gap: 6px;">
+<button id="tower-v0-toggle" style="
+flex: 1; padding: 6px 8px; border: none; border-radius: 5px;
+color: #fff; font-weight: bold; cursor: pointer; background: ${timer ? '#b91c1c' : '#15803d'};
+">${timer ? '停止巡檢' : '啟動巡檢'}</button>
+<button id="tower-v0-once" style="
+padding: 6px 8px; border: 1px solid #4b5563; border-radius: 5px;
+background: #374151; color: #f9fafb; cursor: pointer;
+">單次</button>
+</div>
+<label style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+<span>等待按 R (ms)</span>
+<input id="tower-v0-wait" type="number" step="100" min="200" value="${config.moveWaitMs}" style="
+width: 78px; padding: 3px 6px; border-radius: 4px; border: 1px solid #4b5563;
+background: #111827; color: #fff; text-align: right;
+">
+</label>
+<label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+<input id="tower-v0-marker-chk" type="checkbox" ${config.showMarker ? 'checked' : ''}>
+<span>顯示紅門綠色標記圈</span>
+</label>
+<div id="tower-v0-status" style="
+padding: 6px 8px; border-radius: 5px; background: #0f172a;
+color: #93c5fd; word-break: break-all; line-height: 1.4;
+">${timer ? '等待紅門出現...' : '已停止巡檢'}</div>
+</div>
+`;
+
+document.documentElement.appendChild(panel);
+
+const header = panel.querySelector('#tower-v0-header');
+const toggleBtn = panel.querySelector('#tower-v0-toggle');
+const onceBtn = panel.querySelector('#tower-v0-once');
+const waitInput = panel.querySelector('#tower-v0-wait');
+const markerChk = panel.querySelector('#tower-v0-marker-chk');
+const stateBadge = panel.querySelector('#tower-v0-badge');
+const statusEl = panel.querySelector('#tower-v0-status');
+
+uiRefs = { toggleBtn, stateBadge, statusEl };
+
+let dragging = false, offsetX = 0, offsetY = 0;
+header.addEventListener('mousedown', (e) => {
+dragging = true;
+const r = panel.getBoundingClientRect();
+offsetX = e.clientX - r.left;
+offsetY = e.clientY - r.top;
+});
+onMouseMove = (e) => {
+if (!dragging) return;
+panel.style.left = `${Math.max(0, e.clientX - offsetX)}px`;
+panel.style.top = `${Math.max(0, e.clientY - offsetY)}px`;
+panel.style.right = 'auto';
+};
+onMouseUp = () => { dragging = false; };
+window.addEventListener('mousemove', onMouseMove);
+window.addEventListener('mouseup', onMouseUp);
+
+toggleBtn.addEventListener('click', () => {
+if (timer) {
+api.stop();
+} else {
+api.start();
+}
+});
+
+onceBtn.addEventListener('click', () => {
+api.stepOnce();
+});
+
+waitInput.addEventListener('change', () => {
+const val = parseInt(waitInput.value, 10);
+if (!Number.isNaN(val) && val >= 200) {
+config.moveWaitMs = val;
+setStatus(`等待按 R 已改為 ${val}ms`);
+}
+});
+
+markerChk.addEventListener('change', () => {
+config.showMarker = markerChk.checked;
+if (!config.showMarker) {
+removeMarker();
+}
+});
+}
+
+function destroyWindowOnly() {
+if (onMouseMove) { window.removeEventListener('mousemove', onMouseMove); onMouseMove = null; }
+if (onMouseUp) { window.removeEventListener('mouseup', onMouseUp); onMouseUp = null; }
+document.getElementById('tower-v0-panel')?.remove();
+uiRefs = null;
+windowOpen = false;
+}
+
+const api = {
+config,
+isOpen() {
+return windowOpen;
+},
+isRunning() {
+return Boolean(timer);
+},
+openWindow(autoStart = true) {
+createWindow();
+if (autoStart) {
+api.start();
+} else {
+refreshRunningState();
+}
+return api;
+},
+closeAndStop() {
+clearPendingTimers();
+busy = false;
+lastPortalUid = null;
+removeMarker();
+destroyWindowOnly();
+setStatus('已關閉視窗並完全停止');
+syncPanelButtons();
+},
+start(intervalMs) {
+if (!windowOpen) createWindow();
+if (typeof intervalMs === 'number') config.intervalMs = intervalMs;
+if (timer) clearInterval(timer);
+busy = false;
+timer = setInterval(runCycle, config.intervalMs);
+refreshRunningState();
+setStatus('已啟動，等待紅門出現...');
+},
+stop() {
+clearPendingTimers();
+busy = false;
+refreshRunningState();
+setStatus('已停止巡檢');
+},
+stepOnce() {
+if (!windowOpen) createWindow();
+busy = false;
+lastPortalUid = null;
+setStatus('執行單次瞬移紅門並重玩...');
+runCycle();
+}
+};
+
+window.TowerHelperV0 = api;
+return api;
+}
+
+function d2edTowerSection() {
+const tower = d2edTowerInstall();
+const active = tower.isOpen() || tower.isRunning();
+const launch = () => {
+tower.openWindow(true);
+d2edToast('已開啟爬塔助手並啟動巡檢');
+syncPanelButtons();
+};
+const closeStop = () => {
+tower.closeAndStop();
+d2edToast('已關閉爬塔助手並完全停止');
+};
+return d2edEl('section', { class: 'd2ed-sec' },
+d2edEl('h3', {}, '爬塔助手（自動紅門重玩）'),
+d2edEl('p', { class: 'd2ed-note' }, '啟動後彈出爬塔助手視窗並開始巡檢紅門；按下關閉會關閉視窗並完全停止所有計時與動作。'),
+d2edEl('div', { class: 'd2ed-row', style: 'align-items: center; flex-wrap: wrap' },
+d2edEl('button', { type: 'button', class: active ? '' : 'd2ed-main', onclick: launch }, '啟動'),
+d2edEl('button', { type: 'button', onclick: closeStop }, '關閉'),
+d2edEl('span', { class: 'd2ed-note', style: 'align-self: center' }, `狀態：${active ? '啟動中' : '已關閉'}`)));
+}
+
 function d2edRender() {
 const body = D2ED.panel && D2ED.panel.querySelector('.d2ed-body');
 if (!body) return;
@@ -1749,6 +2136,7 @@ d2gameInstall();
 d2edLoadRemoteScript(D2ED_TEMPER_DICT_URL, 'temper-dict.js');
 d2edLoadRemoteScript(D2ED_SHINRA_MOD_URL, '神羅天征模組');
 d2edLoadRemoteScript(D2ED_PULL_MOD_URL, '吞天模組');
+D2ED.mod.registerSection(d2edTowerSection);
 D2ED.forge = { game: D2GAME, show: d2ieShow, entries: d2ieEntries, select: d2ieSelect, lines: d2ieAnvilLines };
 d2edKeepLeaderboardOff();
 
