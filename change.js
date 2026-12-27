@@ -2,7 +2,7 @@
   try {
     const W = window, D = document;
     const PANEL_ID = 'd2-bo-swap-wrap';
-    const CFG_KEY = 'd2_bo_swap_simple_v1';
+    const CFG_KEY = 'd2_bo_dual_cfg_v1';
 
     const old = D.getElementById(PANEL_ID);
     if (old) {
@@ -55,14 +55,19 @@
       } catch (e) { return null; }
     };
 
+    const normMs = (v, fallback) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(50, Math.min(60000, Math.round(n)));
+    };
+
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(CFG_KEY) || 'null'); } catch (e) {}
 
-    const normDelay = v => Math.max(100, Math.min(60000, Math.round(Number(v) || 1000)));
-
     const cfg = {
       enabled: Boolean(saved?.enabled),
-      delayMs: normDelay(saved?.delayMs ?? 1000),
+      mainToBuffMs: normMs(saved?.mainToBuffMs ?? 800, 800),
+      buffToMainMs: normMs(saved?.buffToMainMs ?? 200, 200),
       left: typeof saved?.left === 'number' ? saved.left : 16,
       top: typeof saved?.top === 'number' ? saved.top : 16
     };
@@ -82,12 +87,53 @@
       });
     };
 
+    const detectWeaponSlot = cur => {
+      const hudSet = cur?.hud?.d2?.hudSet;
+      if (hudSet === 1 || hudSet === '1') return 'I';
+      if (hudSet === 2 || hudSet === '2') return 'II';
+
+      const saveSet = cur?.save?.weaponSet;
+      if (saveSet === 1 || saveSet === '1') return 'I';
+      if (saveSet === 2 || saveSet === '2') return 'II';
+
+      const show = cur?.weaponSetShow;
+      if (typeof show === 'string') {
+        if (/:1:true\b/.test(show)) return 'I';
+        if (/:2:true\b/.test(show)) return 'II';
+      }
+
+      return null;
+    };
+
+    const isUiBlocked = cur => {
+      if (!cur) return true;
+      if (cur.state !== 'playing' || cur.runOver || cur.paused || cur.world?.paused) return true;
+      const ui = cur.ui || cur.hud || cur.frontend || {};
+      const flagKeys = ['inventoryOpen', 'bagOpen', 'stashOpen', 'cubeOpen', 'menuOpen', 'modalOpen', 'shopOpen', 'isPaused'];
+      for (const k of flagKeys) {
+        if (cur[k] === true || ui[k] === true) return true;
+      }
+      try {
+        const els = D.querySelectorAll('[class*="inventory"],[class*="stash"],[class*="modal"],[class*="dialog"],[class*="drawer"]');
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (el.closest('#' + PANEL_ID)) continue;
+          const st = getComputedStyle(el);
+          if (st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) > 0) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 180 && r.height > 180) return true;
+          }
+        }
+      } catch (e) {}
+      return false;
+    };
+
     const wrap = D.createElement('div');
     wrap.id = PANEL_ID;
     wrap.style.cssText =
       'position:fixed;left:' + cfg.left + 'px;top:' + cfg.top + 'px;z-index:2147483647;' +
       'background:rgba(16,16,20,0.94);color:#f2e9d8;border:1px solid #8c6d3f;border-radius:8px;' +
-      'padding:8px 10px;width:215px;box-sizing:border-box;font:12.5px/1.4 system-ui,-apple-system,sans-serif;' +
+      'padding:8px 10px;width:232px;box-sizing:border-box;font:12.5px/1.4 system-ui,-apple-system,sans-serif;' +
       'box-shadow:0 4px 16px rgba(0,0,0,0.75);user-select:none;-webkit-user-select:none;';
 
     ['mousedown', 'mouseup', 'click', 'touchstart', 'touchend', 'pointerdown', 'pointerup', 'wheel'].forEach(ev => {
@@ -96,23 +142,27 @@
 
     wrap.innerHTML =
       '<div id="d2-bo-drag" style="display:flex;justify-content:space-between;align-items:center;cursor:move;font-weight:bold;color:#fde68a;border-bottom:1px solid #3a3020;padding-bottom:4px;margin-bottom:6px;">' +
-      '<span>:: 定時切武 (W)</span>' +
+      '<span>:: 雙延遲切武 (I↔II)</span>' +
       '<span id="d2-bo-close" data-nodrag="1" style="cursor:pointer;color:#ccc;padding:0 5px;border:1px solid #555;border-radius:4px;font-size:11px;">×</span></div>' +
-      '<div id="d2-bo-status" style="font-size:11.5px;color:#7fd8be;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">待命中</div>' +
-      '<div style="display:flex;align-items:center;gap:5px;margin-bottom:6px;">' +
-      '<span style="font-size:11.5px;color:#ddd;white-space:nowrap;">延遲(ms)</span>' +
-      '<input id="d2-bo-delay" type="number" min="100" max="60000" step="100" value="' + cfg.delayMs + '" style="flex:1;min-width:0;background:#222;color:#fff;border:1px solid #666;border-radius:4px;padding:3px 6px;font-size:12px;"></div>' +
+      '<div id="d2-bo-status" style="font-size:12px;color:#7fd8be;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">武器:未知</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;">' +
+      '<label style="font-size:11px;color:#ddd;">主→BUFF(ms)<input id="d2-bo-d1" type="number" min="50" max="60000" step="50" value="' + cfg.mainToBuffMs + '" style="width:100%;box-sizing:border-box;background:#222;color:#fff;border:1px solid #666;border-radius:4px;padding:3px 5px;font-size:12px;"></label>' +
+      '<label style="font-size:11px;color:#ddd;">BUFF→主(ms)<input id="d2-bo-d2" type="number" min="50" max="60000" step="50" value="' + cfg.buffToMainMs + '" style="width:100%;box-sizing:border-box;background:#222;color:#fff;border:1px solid #666;border-radius:4px;padding:3px 5px;font-size:12px;"></label></div>' +
       '<div style="display:flex;gap:5px;">' +
-      '<button id="d2-bo-toggle" style="flex:1.2;padding:6px 4px;border-radius:5px;border:1px solid #c94a30;background:#8c2d19;color:#fff;font-weight:bold;cursor:pointer;font-size:12px;">開啟切換</button>' +
-      '<button id="d2-bo-test" style="flex:1;padding:6px 4px;border-radius:5px;border:1px solid #6e5a35;background:#26221b;color:#ffd700;cursor:pointer;font-size:12px;">按一次W</button></div>';
+      '<button id="d2-bo-toggle" style="flex:1.3;padding:6px 4px;border-radius:5px;border:1px solid #c94a30;background:#8c2d19;color:#fff;font-weight:bold;cursor:pointer;font-size:12px;">開啟循環</button>' +
+      '<button id="d2-bo-test" style="flex:1;padding:6px 4px;border-radius:5px;border:1px solid #6e5a35;background:#26221b;color:#ffd700;cursor:pointer;font-size:12px;">切一次W</button></div>';
 
     const mount = D.fullscreenElement || D.body || D.documentElement;
     mount.appendChild(wrap);
 
     const statusEl = D.getElementById('d2-bo-status');
-    const delayInp = D.getElementById('d2-bo-delay');
+    const d1Inp = D.getElementById('d2-bo-d1');
+    const d2Inp = D.getElementById('d2-bo-d2');
     const toggleBtn = D.getElementById('d2-bo-toggle');
     const testBtn = D.getElementById('d2-bo-test');
+
+    let nextSwapAt = 0;
+    let lastKnownSlot = null;
 
     const setStatus = t => {
       if (!statusEl) return;
@@ -121,58 +171,34 @@
     };
 
     const syncBtn = () => {
-      toggleBtn.textContent = cfg.enabled ? '運行中 (點關)' : '開啟切換';
+      toggleBtn.textContent = cfg.enabled ? '運行中 (點關)' : '開啟循環';
       toggleBtn.style.background = cfg.enabled ? '#2e6b3e' : '#8c2d19';
       toggleBtn.style.borderColor = cfg.enabled ? '#47a360' : '#c94a30';
     };
     syncBtn();
 
-    let timer = null;
-    let count = 0;
-
-    const restartTimer = () => {
-      if (timer) { clearInterval(timer); timer = null; }
-      if (W.__d2BoSwapTimer) { clearInterval(W.__d2BoSwapTimer); W.__d2BoSwapTimer = null; }
-      timer = setInterval(() => {
-        try {
-          if (!cfg.enabled) return;
-          if (W.__D2_PVP?.active) { setStatus('1v1 競技場中，已暫停'); return; }
-          const cur = G();
-          const isPlaying = Boolean(cur && cur.state === 'playing' && !cur.runOver && !cur.paused && !cur.world?.paused);
-          if (!isPlaying) {
-            setStatus('非 playing，待機中');
-            return;
-          }
-          sendKeyW();
-          count++;
-          setStatus('切換中 #' + count + ' (' + cfg.delayMs + 'ms)');
-        } catch (e) {
-          console.error('[定時切武]', e);
-        }
-      }, cfg.delayMs);
-      W.__d2BoSwapTimer = timer;
-    };
-
-    const applyDelay = () => {
-      cfg.delayMs = normDelay(delayInp.value);
-      delayInp.value = String(cfg.delayMs);
+    const applyDelays = () => {
+      cfg.mainToBuffMs = normMs(d1Inp.value, 800);
+      cfg.buffToMainMs = normMs(d2Inp.value, 200);
+      d1Inp.value = String(cfg.mainToBuffMs);
+      d2Inp.value = String(cfg.buffToMainMs);
+      nextSwapAt = 0;
       saveCfg();
-      restartTimer();
     };
 
-    delayInp.onchange = applyDelay;
-    delayInp.onblur = applyDelay;
+    d1Inp.onchange = d1Inp.onblur = applyDelays;
+    d2Inp.onchange = d2Inp.onblur = applyDelays;
 
     toggleBtn.onclick = () => {
       cfg.enabled = !cfg.enabled;
+      nextSwapAt = 0;
       saveCfg();
       syncBtn();
-      setStatus(cfg.enabled ? '已開啟，等待 playing...' : '已關閉');
+      if (!cfg.enabled) setStatus('已關閉');
     };
 
     testBtn.onclick = () => {
       sendKeyW();
-      setStatus('已送出 W');
     };
 
     D.getElementById('d2-bo-close').onclick = () => {
@@ -207,8 +233,50 @@
       saveCfg();
     });
 
-    restartTimer();
+    if (W.__d2BoSwapTimer) clearInterval(W.__d2BoSwapTimer);
+    W.__d2BoSwapTimer = setInterval(() => {
+      try {
+        const cur = G();
+        const slot = detectWeaponSlot(cur);
+
+        if (W.__D2_PVP?.active || isUiBlocked(cur)) {
+          nextSwapAt = 0;
+          lastKnownSlot = null;
+          setStatus(slot ? ('已暫停 | 武器 ' + slot) : '已暫停');
+          return;
+        }
+
+        if (!slot) {
+          nextSwapAt = 0;
+          lastKnownSlot = null;
+          setStatus('武器:未知');
+          return;
+        }
+
+        setStatus('武器 ' + slot);
+
+        if (!cfg.enabled) {
+          nextSwapAt = 0;
+          lastKnownSlot = slot;
+          return;
+        }
+
+        const now = Date.now();
+        if (slot !== lastKnownSlot || nextSwapAt === 0) {
+          lastKnownSlot = slot;
+          nextSwapAt = now + (slot === 'I' ? cfg.mainToBuffMs : cfg.buffToMainMs);
+          return;
+        }
+
+        if (now >= nextSwapAt) {
+          sendKeyW();
+          nextSwapAt = 0;
+        }
+      } catch (e) {
+        console.error('[雙延遲切武]', e);
+      }
+    }, 50);
   } catch (err) {
-    alert('定時切武錯誤: ' + (err && err.message ? err.message : err));
+    alert('雙延遲切武錯誤: ' + (err && err.message ? err.message : err));
   }
 })();
