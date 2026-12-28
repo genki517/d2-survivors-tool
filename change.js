@@ -76,15 +76,53 @@
       try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
     };
 
-    const sendKeyW = () => {
-      const canvas = D.querySelector('canvas') || D.body;
-      try { canvas?.focus?.(); } catch (e) {}
-      const ev = { key: 'w', code: 'KeyW', keyCode: 87, which: 87, bubbles: true, cancelable: true };
-      [D, W, canvas].forEach(t => {
-        if (!t || !t.dispatchEvent) return;
-        try { t.dispatchEvent(new KeyboardEvent('keydown', ev)); } catch (e) {}
-        try { t.dispatchEvent(new KeyboardEvent('keyup', ev)); } catch (e) {}
-      });
+    // 僅走內部切武方法，不發送 W 鍵、不搶焦點
+    const swapWeaponInternal = cur => {
+      if (!cur) return false;
+      const candidates = [
+        [cur, cur.swapWeapons],
+        [cur, cur.switchWeapons],
+        [cur, cur.toggleWeaponSwap],
+        [cur, cur.swapWeaponSet],
+        [cur.world, cur.world?.swapWeapons],
+        [cur.world, cur.world?.switchWeapons],
+        [cur.world?.player, cur.world?.player?.swapWeapons],
+        [cur.hud, cur.hud?.swapWeapons],
+        [cur.hud?.d2, cur.hud?.d2?.swapWeapons],
+        [cur.frontend?.actions, cur.frontend?.actions?.swapWeapons],
+        [cur.actions, cur.actions?.swapWeapons]
+      ];
+      for (let i = 0; i < candidates.length; i++) {
+        const [ctx, fn] = candidates[i];
+        if (typeof fn === 'function') {
+          try {
+            fn.call(ctx);
+            return true;
+          } catch (e) {}
+        }
+      }
+
+      // 備援：在遊戲實例淺層尋找名稱含 swap / weaponSet 的可呼叫函式
+      const roots = [cur, cur.world, cur.hud, cur.hud?.d2, cur.frontend?.actions];
+      for (let r = 0; r < roots.length; r++) {
+        const obj = roots[r];
+        if (!obj || typeof obj !== 'object') continue;
+        let keys;
+        try { keys = Object.keys(obj); } catch (e) { continue; }
+        for (let k = 0; k < keys.length; k++) {
+          const name = keys[k];
+          if (/^(swap|switch|toggle).*(weapon|set)|weapon.*(swap|set)/i.test(name)) {
+            const fn = obj[name];
+            if (typeof fn === 'function') {
+              try {
+                fn.call(obj);
+                return true;
+              } catch (e) {}
+            }
+          }
+        }
+      }
+      return false;
     };
 
     const detectWeaponSlot = cur => {
@@ -142,7 +180,7 @@
 
     wrap.innerHTML =
       '<div id="d2-bo-drag" style="display:flex;justify-content:space-between;align-items:center;cursor:move;font-weight:bold;color:#fde68a;border-bottom:1px solid #3a3020;padding-bottom:4px;margin-bottom:6px;">' +
-      '<span>:: 雙延遲切武 (I↔II)</span>' +
+      '<span>:: 雙延遲切武 (內部)</span>' +
       '<span id="d2-bo-close" data-nodrag="1" style="cursor:pointer;color:#ccc;padding:0 5px;border:1px solid #555;border-radius:4px;font-size:11px;">×</span></div>' +
       '<div id="d2-bo-status" style="font-size:12px;color:#7fd8be;margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">武器:未知</div>' +
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:6px;">' +
@@ -150,7 +188,7 @@
       '<label style="font-size:11px;color:#ddd;">BUFF→主(ms)<input id="d2-bo-d2" type="number" min="50" max="60000" step="50" value="' + cfg.buffToMainMs + '" style="width:100%;box-sizing:border-box;background:#222;color:#fff;border:1px solid #666;border-radius:4px;padding:3px 5px;font-size:12px;"></label></div>' +
       '<div style="display:flex;gap:5px;">' +
       '<button id="d2-bo-toggle" style="flex:1.3;padding:6px 4px;border-radius:5px;border:1px solid #c94a30;background:#8c2d19;color:#fff;font-weight:bold;cursor:pointer;font-size:12px;">開啟循環</button>' +
-      '<button id="d2-bo-test" style="flex:1;padding:6px 4px;border-radius:5px;border:1px solid #6e5a35;background:#26221b;color:#ffd700;cursor:pointer;font-size:12px;">切一次W</button></div>';
+      '<button id="d2-bo-test" style="flex:1;padding:6px 4px;border-radius:5px;border:1px solid #6e5a35;background:#26221b;color:#ffd700;cursor:pointer;font-size:12px;">切一次</button></div>';
 
     const mount = D.fullscreenElement || D.body || D.documentElement;
     mount.appendChild(wrap);
@@ -163,6 +201,7 @@
 
     let nextSwapAt = 0;
     let lastKnownSlot = null;
+    let noApiWarned = false;
 
     const setStatus = t => {
       if (!statusEl) return;
@@ -192,13 +231,15 @@
     toggleBtn.onclick = () => {
       cfg.enabled = !cfg.enabled;
       nextSwapAt = 0;
+      noApiWarned = false;
       saveCfg();
       syncBtn();
       if (!cfg.enabled) setStatus('已關閉');
     };
 
     testBtn.onclick = () => {
-      sendKeyW();
+      const ok = swapWeaponInternal(G());
+      if (!ok) setStatus('無內部切武API');
     };
 
     D.getElementById('d2-bo-close').onclick = () => {
@@ -253,13 +294,19 @@
           return;
         }
 
-        setStatus('武器 ' + slot);
-
         if (!cfg.enabled) {
           nextSwapAt = 0;
           lastKnownSlot = slot;
+          setStatus('武器 ' + slot);
           return;
         }
+
+        if (noApiWarned) {
+          setStatus('無內部切武API');
+          return;
+        }
+
+        setStatus('武器 ' + slot);
 
         const now = Date.now();
         if (slot !== lastKnownSlot || nextSwapAt === 0) {
@@ -269,8 +316,15 @@
         }
 
         if (now >= nextSwapAt) {
-          sendKeyW();
+          const ok = swapWeaponInternal(cur);
           nextSwapAt = 0;
+          if (!ok) {
+            noApiWarned = true;
+            cfg.enabled = false;
+            saveCfg();
+            syncBtn();
+            setStatus('無內部切武API');
+          }
         }
       } catch (e) {
         console.error('[雙延遲切武]', e);
