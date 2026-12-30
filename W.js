@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V1.31';
+  const VERSION = 'V1.32';
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
   const PICK_CFG_KEY = 'ms:autoPickCfg:v1_final';
@@ -661,63 +661,36 @@
       }
     }
 
-    if (!chosen && effective[0]) {
-      const first = effective[0];
-      const ownedLv = ownedByName.get(normName(first.name)) || 0;
-      const hit = cards.find(
-        (c) => c.rarity >= 3 && matchesSkill(c, first.name) && Math.max(ownedLv, c.lv || 0) < first.maxLv
-      );
-      if (hit) {
-        chosen = hit;
-        reason = `1.紫+首技 ${first.name}`;
-      }
-    }
-
-    if (!chosen) {
+    // 1) 核心排序優先（落雷凝聚 > 神槍 > 追雷），只要未達 maxLv 即可命中（同順位多張取最高品質）
+    if (!chosen && effective.length) {
       for (const s of effective) {
-        if (s.kind === 'branch') {
-          const curBrLv = Number(pickRuntime.branchLevels.get(s.name) || (pickRuntime.pickedBranches.has(s.name) ? 1 : 0));
-          if (curBrLv > 0) continue;
-          const hit = cards.find((c) => matchesSkill(c, s.name));
-          if (hit) {
-            chosen = hit;
-            reason = `2.未學核心分支 ${s.name}`;
-            break;
-          }
-        } else {
-          if ((ownedByName.get(normName(s.name)) || 0) > 0) continue;
-          const hit = cards.find((c) => !c.isUpgrade && matchesSkill(c, s.name));
-          if (hit) {
-            chosen = hit;
-            reason = `2.未學核心主技 ${s.name}`;
-            break;
-          }
+        const ownedLv = ownedByName.get(normName(s.name)) || 0;
+        const curBrLv = Number(pickRuntime.branchLevels.get(s.name) || (pickRuntime.pickedBranches.has(s.name) ? 1 : 0));
+        const hits = cards
+          .filter((c) => matchesSkill(c, s.name))
+          .filter((c) => {
+            if (s.kind === 'branch' && curBrLv > 0 && pickStore.branchOnce) return false;
+            const effLv = Math.max(ownedLv, curBrLv, c.lv || 0);
+            return effLv < s.maxLv;
+          })
+          .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
+        if (hits.length) {
+          chosen = hits[0];
+          const isNew = s.kind === 'branch' ? curBrLv === 0 : ownedLv === 0 && !chosen.isUpgrade;
+          reason = isNew ? `核心新學 ${s.name}` : `核心升級 ${s.name}`;
+          break;
         }
       }
     }
 
+    // 2) 未學分支
     if (!chosen) {
       const unBranch = cards
         .filter((c) => c.isUnlearnedBranch && !pickRuntime.pickedBranches.has(c.title))
         .sort((a, b) => b.rarity - a.rarity)[0];
       if (unBranch) {
         chosen = unBranch;
-        reason = `3.未學分支 ${unBranch.title}`;
-      }
-    }
-
-    if (!chosen) {
-      for (const s of effective) {
-        const ownedLv = ownedByName.get(normName(s.name)) || 0;
-        const curBrLv = Number(pickRuntime.branchLevels.get(s.name) || (pickRuntime.pickedBranches.has(s.name) ? 1 : 0));
-        const hit = cards.find((c) => matchesSkill(c, s.name));
-        if (!hit) continue;
-        const effLv = Math.max(ownedLv, curBrLv, hit.lv || 0);
-        if (effLv < s.maxLv) {
-          chosen = hit;
-          reason = `4.核心升級 ${s.name}`;
-          break;
-        }
+        reason = `未學分支 ${unBranch.title}`;
       }
     }
 
