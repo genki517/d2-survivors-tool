@@ -1,39 +1,75 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V1.34';
+  const VERSION = 'V1.41';
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
   const PICK_CFG_KEY = 'ms:autoPickCfg:v1_final';
   const MAX_LV_KEY = 'ms:autoPickMaxLv:v1';
   const LEARNED_OPEN_KEY = 'ms:learnedOpen:v1';
 
-  for (const id of [
-    'ms-tun-wrap',
-    'ms-pull-btn',
-    'ms-pick-panel',
-    'ms-learned-panel',
-    'ms-preview-bar',
-    'ms-tun-style',
-  ]) {
-    document.getElementById(id)?.remove();
-  }
-  document.querySelectorAll('.ms-card-badge').forEach((el) => el.remove());
-  if (window.__MS_IC_OBS) {
-    window.__MS_IC_OBS.disconnect();
-    window.__MS_IC_OBS = null;
-  }
-  for (const k of [
-    '__MS_TUN_TIMER',
-    '__MS_DODGE_BRIDGE_TIMER',
-    '__MS_RUN_WATCH_TIMER',
-    '__MS_RUN_WATCH_V119',
-    '__MS_JOB_WATCH_V124',
-  ]) {
-    if (window[k]) {
-      clearInterval(window[k]);
-      window[k] = null;
+  try {
+    if (typeof window.__MS_CLEANUP === 'function') {
+      window.__MS_CLEANUP();
     }
-  }
+  } catch (_) {}
+
+  const cleanupFns = [];
+  const trackListener = (target, type, fn, opts) => {
+    target.addEventListener(type, fn, opts);
+    cleanupFns.push(() => {
+      try {
+        target.removeEventListener(type, fn, opts);
+      } catch (_) {}
+    });
+  };
+
+  const purgeLegacyAux = () => {
+    for (const id of [
+      'ms-tun-wrap',
+      'ms-pull-btn',
+      'ms-pick-panel',
+      'ms-learned-panel',
+      'ms-preview-bar',
+      'ms-tun-style',
+    ]) {
+      document.getElementById(id)?.remove();
+    }
+    document.querySelectorAll('[data-ms-aux], .ms-card-badge').forEach((el) => el.remove());
+    document.querySelectorAll('.ms-card-preview-hl').forEach((el) => {
+      el.classList.remove('ms-card-preview-hl');
+    });
+    if (window.__MS_IC_OBS) {
+      try {
+        window.__MS_IC_OBS.disconnect();
+      } catch (_) {}
+      window.__MS_IC_OBS = null;
+    }
+    for (const k of [
+      '__MS_TUN_TIMER',
+      '__MS_DODGE_BRIDGE_TIMER',
+      '__MS_RUN_WATCH_TIMER',
+      '__MS_RUN_WATCH_V119',
+      '__MS_JOB_WATCH_V124',
+    ]) {
+      if (window[k]) {
+        clearInterval(window[k]);
+        window[k] = null;
+      }
+    }
+    window.__MS_AUX = null;
+    window.__MS_AUTO_PICK = null;
+  };
+
+  purgeLegacyAux();
+
+  window.__MS_CLEANUP = () => {
+    while (cleanupFns.length) {
+      try {
+        cleanupFns.pop()();
+      } catch (_) {}
+    }
+    purgeLegacyAux();
+  };
 
   const escapeHtml = (s = '') =>
     String(s)
@@ -59,7 +95,7 @@
 
   const isAuxNode = (node) => {
     const el = node instanceof Element ? node : node?.parentElement;
-    return Boolean(el?.closest('#ms-tun-wrap, #ms-pick-panel, #ms-learned-panel, #ms-preview-bar, .ms-card-badge'));
+    return Boolean(el?.closest('#ms-tun-wrap, #ms-pick-panel, #ms-learned-panel, #ms-preview-bar, .ms-card-badge, [data-ms-aux]'));
   };
 
   const isWorldLike = (k) =>
@@ -79,6 +115,7 @@
 
   const nonWorldCache = new WeakSet();
   const installWorldHook = () => {
+    if (window.__MS_WM_HOOKED) return;
     const rawGet = window.__MS_RAW_WM_GET || WeakMap.prototype.get;
     window.__MS_RAW_WM_GET = rawGet;
     window.__MS_WM_HOOKED = true;
@@ -165,6 +202,7 @@
     enabled: false,
     previewPick: true,
     previewSec: 5,
+    branchBeforeUpgrade: true,
     dodgeEnabled: false,
     dodgeMode: 'pos',
     dodgeMargin: 48,
@@ -192,6 +230,7 @@
         ...saved,
         previewPick: saved.previewPick !== undefined ? Boolean(saved.previewPick) : true,
         previewSec: 5,
+        branchBeforeUpgrade: saved.branchBeforeUpgrade !== undefined ? Boolean(saved.branchBeforeUpgrade) : true,
         allowBanReroll: Boolean(saved.allowBanReroll ?? (saved.allowBanCard || saved.allowReroll)),
         byJob: { ...(saved.byJob || {}) },
         openingByJob: { ...(saved.openingByJob || {}) },
@@ -346,6 +385,82 @@
     return byName;
   }
 
+  const isGibberishName = (name = '') => {
+    const s = String(name || '').trim();
+    return !s || (/^[a-z0-9_-]{8,}$/i.test(s) && !/[\u4e00-\u9fff]/.test(s));
+  };
+
+  // 分支代號（例如 tmwjorma7r8t）→ 中文名稱
+  function getTalentNameMap(w) {
+    const out = new Map();
+    const tree = w?.talentTree;
+    if (!tree) return out;
+    const visit = (o, depth) => {
+      if (!o || typeof o !== 'object' || depth > 3) return;
+      if (typeof o.id === 'string' && typeof o.name === 'string') out.set(o.id, o.name);
+      for (const v of Object.values(o)) visit(v, depth + 1);
+    };
+    visit(tree, 0);
+    for (const [id, name] of Object.entries(tree.names || {})) {
+      if (typeof name === 'string' && !out.has(id)) out.set(id, name);
+    }
+    return out;
+  }
+
+  function getBranchLevelMap(w) {
+    const byNorm = new Map();
+    const setLv = (name, lv) => {
+      const key = normName(name);
+      const num = Number(lv) || 0;
+      if (!key || num <= 0 || isGibberishName(name)) return;
+      byNorm.set(key, Math.max(byNorm.get(key) || 0, num));
+    };
+
+    for (const name of pickRuntime.pickedBranches) setLv(name, 1);
+    for (const [name, lv] of pickRuntime.branchLevels.entries()) setLv(name, lv);
+
+    const maps = [w?.runTalents, w?.talentLv, w?.branchLv, w?.talents, w?.skillTalents, w?.branchLevels];
+    for (const tbl of maps) {
+      if (!tbl || typeof tbl !== 'object') continue;
+      for (const [idOrName, lv] of Object.entries(tbl)) {
+        const num = Number(lv) || 0;
+        if (num <= 0) continue;
+        const nodeName = w?.talentTree?.nodes?.[idOrName]?.name || w?.talentTree?.names?.[idOrName] || idOrName;
+        setLv(nodeName, num);
+      }
+    }
+
+    // 從技能提示框的「天賦 X Lv.Y、Z Lv.N」同步等級，並記住（提示框移開後仍保留）
+    const tipText = document.body?.innerText || '';
+    for (const m of tipText.matchAll(/天賦\s*[:：]?\s*/g)) {
+      // 逐項往後讀，只接受同一行、以頓號或逗號相連的項目
+      const item = /([^\n、,，；:：\[\]]+?)[ \t\u00a0]*Lv\.?[ \t]*(\d+)[ \t\u00a0]*([、,，][ \t\u00a0]*)?/y;
+      item.lastIndex = m.index + m[0].length;
+      let hit;
+      while ((hit = item.exec(tipText))) {
+        const name = hit[1].trim();
+        const lv = Number(hit[2]);
+        setLv(name, lv);
+        if (!isGibberishName(name) && lv > (pickRuntime.branchLevels.get(name) || 0)) {
+          pickRuntime.branchLevels.set(name, lv);
+        }
+        if (!hit[3]) break;
+      }
+    }
+
+    // 遊戲本局實際的分支等級，以它為準（覆蓋上面的推測值）
+    const talentNames = getTalentNameMap(w);
+    for (const [id, lv] of Object.entries(w?.runTalents || {})) {
+      const name = talentNames.get(id);
+      const num = Number(lv) || 0;
+      if (!name || num <= 0) continue;
+      byNorm.set(normName(name), num);
+      pickRuntime.branchLevels.set(name, num);
+    }
+
+    return byNorm;
+  }
+
   function getOwnedSnap(w) {
     const o = w?.owned;
     if (!o || typeof o !== 'object') return { sum: 0, keys: '' };
@@ -355,11 +470,6 @@
       keys: entries.map(([k, v]) => `${k}:${v}`).sort().join(','),
     };
   }
-
-  const isGibberishName = (name = '') => {
-    const s = String(name || '').trim();
-    return !s || (/^[a-z0-9_-]{8,}$/i.test(s) && !/[\u4e00-\u9fff]/.test(s));
-  };
 
   function extractCardTitle(cardText = '') {
     const lines = cardText.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -384,12 +494,17 @@
     ]) {
       if (keys.some((k) => text.includes(`${k}強化`) || text.includes(`${k}品質`) || text.includes(`${k}稀有`))) return rank;
     }
-    const cls = `${el?.className || ''} ${el?.innerHTML || ''}`.toLowerCase();
-    if (/myth|red|legend|ssr/.test(cls)) return 5;
-    if (/gold|yellow|epic|sr/.test(cls)) return 4;
-    if (/purple|violet|rare/.test(cls)) return 3;
-    if (/blue|cyan/.test(cls)) return 2;
-    if (/green|emerald/.test(cls)) return 1;
+    // 只看 class 名稱的完整單字，避免 src / rendered 之類的字串誤中
+    const nodes = el ? [el, ...el.querySelectorAll('[class]')] : [];
+    const words = new Set(
+      nodes.flatMap((n) => String(n.getAttribute?.('class') || '').toLowerCase().split(/[^a-z]+/))
+    );
+    const has = (...list) => list.some((k) => words.has(k));
+    if (has('myth', 'mythic', 'red', 'legend', 'legendary', 'ssr')) return 5;
+    if (has('gold', 'yellow', 'epic', 'sr')) return 4;
+    if (has('purple', 'violet', 'rare')) return 3;
+    if (has('blue', 'cyan')) return 2;
+    if (has('green', 'emerald')) return 1;
     return 0;
   }
 
@@ -595,7 +710,8 @@
 
     const { chosen, reason } = action;
     if (chosen.isBranch && chosen.title) {
-      pickRuntime.branchLevels.set(chosen.title, Math.max(pickRuntime.branchLevels.get(chosen.title) || 0, chosen.lv || 1));
+      const nextLv = Math.max(pickRuntime.branchLevels.get(chosen.title) || 0, chosen.lv || 1);
+      pickRuntime.branchLevels.set(chosen.title, nextLv);
       if (pickStore.branchOnce || !chosen.isUnlearnedBranch) pickRuntime.pickedBranches.add(chosen.title);
     }
     pickRuntime.lastActionAt = now;
@@ -629,65 +745,136 @@
     const w = getWorld();
     const jobKey = getJobKey();
     const ownedByName = getOwnedSkillMap(w);
+    const branchLvByName = getBranchLevelMap(w);
     const custom4 = getMainSlots().map((s) => ({ ...s, maxLv: getSavedMaxLv(jobKey, s.name) ?? s.maxLv }));
     const openingName = getOpeningSkill();
     const effective = [...custom4];
-
-    if (openingName) {
-      const idx = effective.findIndex((x) => x.name === openingName);
-      if (idx > 0) {
-        const target = effective[idx];
-        const learned =
-          target.kind === 'branch'
-            ? pickRuntime.pickedBranches.has(target.name) || (pickRuntime.branchLevels.get(target.name) || 0) > 0
-            : (ownedByName.get(normName(target.name)) || 0) > 0;
-        if (!learned) {
-          const [p] = effective.splice(idx, 1);
-          effective.unshift(p);
-        }
-      }
-    }
 
     const matchesSkill = (c, name) => {
       const n = normName(name);
       return Boolean(n) && (normName(c.title) === n || normName(c.text).includes(n));
     };
 
+    const getBranchLv = (name) => {
+      const key = normName(name);
+      return Math.max(pickRuntime.branchLevels.get(name) || 0, branchLvByName.get(key) || 0);
+    };
+
+    const isSkillLearned = (slot) => {
+      if (!slot) return false;
+      if (slot.kind === 'branch') {
+        return pickRuntime.pickedBranches.has(slot.name) || getBranchLv(slot.name) > 0;
+      }
+      return (ownedByName.get(normName(slot.name)) || 0) > 0;
+    };
+
+    const canPickSlotCard = (s, c) => {
+      const ownedLv = ownedByName.get(normName(s.name)) || 0;
+      const curBrLv = getBranchLv(s.name);
+      const hasLearned = s.kind === 'branch' ? curBrLv > 0 : ownedLv > 0;
+      const maxLv = Math.max(1, Number(s.maxLv) || 1);
+      if (s.kind === 'branch' && curBrLv > 0 && pickStore.branchOnce) return false;
+      if (!hasLearned) return true;
+      const effLv = Math.max(ownedLv, curBrLv, c.isUpgrade ? (c.lv || 0) : 0);
+      return effLv < maxLv;
+    };
+
     let chosen = null;
     let reason = '';
 
-    if (isBuffBox && pickStore.buffPreferDropRate) {
-      const drop = cards.filter((c) => /掉寶率|尋寶|掉落/.test(c.text));
-      if (drop.length) {
-        chosen = drop.sort((a, b) => b.rarity - a.rarity)[0];
-        reason = 'BUFF掉寶率';
+    // BUFF 寶箱：優先掉寶率/暴率10%；若沒有則直接選 #1，不執行 R 重抽
+    if (isBuffBox) {
+      if (pickStore.buffPreferDropRate) {
+        const drop = cards.filter((c) => /掉寶率|尋寶|掉落|暴率|爆率|10%/.test(c.text));
+        if (drop.length) {
+          chosen = drop.sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
+          reason = 'BUFF掉寶/暴率';
+        }
+      }
+      if (!chosen) {
+        chosen = cards[0];
+        reason = 'BUFF無暴率→預設選1';
+      }
+      const action = { sig, type: 'pick', chosen, reason };
+      pickRuntime.lastDiag = {
+        version: VERSION,
+        jobKey,
+        custom4,
+        openingName,
+        sig,
+        cards: cards.map((c) => ({ slot: c.slot, title: c.title, rarity: c.rarity, isBranch: c.isBranch, isUpgrade: c.isUpgrade, lv: c.lv })),
+        decision: { type: action.type, slot: action.chosen?.slot, title: action.chosen?.title, reason: action.reason },
+        pendingPaused: Boolean(pickRuntime.pending?.paused),
+      };
+      return action;
+    }
+
+    if (openingName) {
+      const idx = effective.findIndex((x) => x.name === openingName);
+      if (idx > 0 && !isSkillLearned(effective[idx])) {
+        const [p] = effective.splice(idx, 1);
+        effective.unshift(p);
       }
     }
 
+    // 0) 開局首選：尚未學到前最優先（高於紫+規則）
+    if (!chosen && openingName) {
+      const opSlot = effective.find((x) => x.name === openingName);
+      if (opSlot && !isSkillLearned(opSlot)) {
+        const opHits = cards
+          .filter((c) => matchesSkill(c, opSlot.name))
+          .sort((a, b) => (normName(b.title) === normName(opSlot.name)) - (normName(a.title) === normName(opSlot.name)) || b.rarity - a.rarity || a.slot - b.slot);
+        if (opHits.length) {
+          chosen = opHits[0];
+          reason = `開局首選 ${opSlot.name}`;
+        }
+      }
+    }
+
+    // 0.5) 核心第 1 順位在紫色(3)以上時，無條件優先於分支與其他升級
+    if (!chosen && custom4.length) {
+      const lead = custom4[0];
+      const leadHits = cards
+        .filter((c) => matchesSkill(c, lead.name) && c.rarity >= 3 && canPickSlotCard(lead, c))
+        .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
+      if (leadHits.length) {
+        chosen = leadHits[0];
+        reason = `首位核心紫+優先 ${lead.name}`;
+      }
+    }
+
+    // 1) 未學分支優先於核心升級
+    if (!chosen && pickStore.branchBeforeUpgrade) {
+      const unBranch = cards
+        .filter((c) => c.isUnlearnedBranch && getBranchLv(c.title) === 0 && !pickRuntime.pickedBranches.has(c.title))
+        .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
+      if (unBranch) {
+        chosen = unBranch;
+        reason = `未學分支優先 ${unBranch.title}`;
+      }
+    }
+
+    // 2) 核心排序優先
     if (!chosen && effective.length) {
       for (const s of effective) {
         const ownedLv = ownedByName.get(normName(s.name)) || 0;
-        const curBrLv = Number(pickRuntime.branchLevels.get(s.name) || (pickRuntime.pickedBranches.has(s.name) ? 1 : 0));
+        const curBrLv = getBranchLv(s.name);
+        const hasLearned = s.kind === 'branch' ? curBrLv > 0 : ownedLv > 0;
         const hits = cards
-          .filter((c) => matchesSkill(c, s.name))
-          .filter((c) => {
-            if (s.kind === 'branch' && curBrLv > 0 && pickStore.branchOnce) return false;
-            const effLv = Math.max(ownedLv, curBrLv, c.lv || 0);
-            return effLv < s.maxLv;
-          })
+          .filter((c) => matchesSkill(c, s.name) && canPickSlotCard(s, c))
           .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
         if (hits.length) {
           chosen = hits[0];
-          const isNew = s.kind === 'branch' ? curBrLv === 0 : ownedLv === 0 && !chosen.isUpgrade;
-          reason = isNew ? `核心新學 ${s.name}` : `核心升級 ${s.name}`;
+          reason = !hasLearned ? `核心新學 ${s.name}` : `核心升級 ${s.name}`;
           break;
         }
       }
     }
 
-    if (!chosen) {
+    // 3) 若未啟用 branchBeforeUpgrade，補未學分支
+    if (!chosen && !pickStore.branchBeforeUpgrade) {
       const unBranch = cards
-        .filter((c) => c.isUnlearnedBranch && !pickRuntime.pickedBranches.has(c.title))
+        .filter((c) => c.isUnlearnedBranch && getBranchLv(c.title) === 0 && !pickRuntime.pickedBranches.has(c.title))
         .sort((a, b) => b.rarity - a.rarity)[0];
       if (unBranch) {
         chosen = unBranch;
@@ -967,6 +1154,7 @@
 
   const style = document.createElement('style');
   style.id = 'ms-tun-style';
+  style.dataset.msAux = '1';
   style.textContent = `
     #ms-tun-wrap { position: fixed; top: 12px; right: 132px; z-index: 2147483646; display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 4px; background: linear-gradient(180deg, rgba(44, 28, 16, 0.94), rgba(24, 15, 9, 0.94)); border: 1px solid #f0b84b; border-radius: 999px; font: bold 11px "Microsoft JhengHei UI", sans-serif; color: #fff3d1; touch-action: none; user-select: none; }
     #ms-pull-btn { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1px solid #ffe08a; background: radial-gradient(circle at 35% 30%, #ff7b54, #c93b2b 65%, #6e1912); cursor: grab; }
@@ -998,6 +1186,7 @@
   let learnedOpen = localStorage.getItem(LEARNED_OPEN_KEY) === '1';
   const wrap = document.createElement('div');
   wrap.id = 'ms-tun-wrap';
+  wrap.dataset.msAux = '1';
   const btn = document.createElement('button');
   btn.id = 'ms-pull-btn';
   btn.type = 'button';
@@ -1011,6 +1200,7 @@
 
   const previewBar = document.createElement('div');
   previewBar.id = 'ms-preview-bar';
+  previewBar.dataset.msAux = '1';
   previewBar.innerHTML = `<span id="ms-preview-handle" title="拖曳移動">⋮⋮</span><span id="ms-preview-text">預覽中</span><button type="button" id="ms-preview-pause">暫停</button><button type="button" id="ms-preview-recalc">重算</button><button type="button" id="ms-preview-now">立即執行</button><button type="button" id="ms-preview-cancel">取消這次</button><button type="button" id="ms-preview-report">回報問題</button>`;
 
   let previewDrag = null;
@@ -1034,7 +1224,7 @@
       }
     } catch (_) {}
   };
-  previewBar.addEventListener('pointerdown', (e) => {
+  trackListener(previewBar, 'pointerdown', (e) => {
     if (e.target.closest('button')) return;
     const r = previewBar.getBoundingClientRect();
     previewBar.style.transform = 'none';
@@ -1046,7 +1236,7 @@
       previewBar.setPointerCapture(e.pointerId);
     } catch (_) {}
   });
-  previewBar.addEventListener('pointermove', (e) => {
+  trackListener(previewBar, 'pointermove', (e) => {
     if (!previewDrag || e.pointerId !== previewDrag.id) return;
     const c = clampPreviewRect(previewDrag.l + (e.clientX - previewDrag.x), previewDrag.t + (e.clientY - previewDrag.y));
     previewBar.style.left = `${c.left}px`;
@@ -1064,8 +1254,8 @@
     } catch (_) {}
     previewDrag = null;
   };
-  previewBar.addEventListener('pointerup', endPreviewDrag);
-  previewBar.addEventListener('pointercancel', endPreviewDrag);
+  trackListener(previewBar, 'pointerup', endPreviewDrag);
+  trackListener(previewBar, 'pointercancel', endPreviewDrag);
 
   previewBar.querySelector('#ms-preview-pause').addEventListener('click', () => {
     const p = pickRuntime.pending;
@@ -1107,17 +1297,20 @@
 
   const learnedPanel = document.createElement('div');
   learnedPanel.id = 'ms-learned-panel';
+  learnedPanel.dataset.msAux = '1';
   learnedPanel.style.display = learnedOpen ? 'flex' : 'none';
   learnedPanel.innerHTML = `<div class="ms-panel-title"><span>已學習技能</span><span id="ms-learned-count">0</span></div><div id="ms-learned-list" style="display:flex;flex-direction:column;gap:4px;"></div>`;
 
   const panel = document.createElement('div');
   panel.id = 'ms-pick-panel';
+  panel.dataset.msAux = '1';
   panel.innerHTML = `
     <div class="ms-panel-title"><span>${escapeHtml(APP_NAME)} ${escapeHtml(VERSION)}</span><span id="ms-pick-job" style="color:#d4b46a;font-size:11px;">未偵測</span></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-pick-enable"> 啟用自動選技</label><label><input type="checkbox" id="ms-preview-enable"> 預覽選擇(5秒)</label></div>
-    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-branch-once"> 分支只選1次(降權)</label><label><input type="checkbox" id="ms-buff-drop"> BUFF寶箱優先掉寶率</label></div>
-    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">短按WASD</option></select></div>
-    <div class="row"><label style="flex:1;">血量 ≤ <input type="number" id="ms-hp-threshold" min="1" max="100" style="width:52px;"> % 自動吸藥水</label><label>緩衝 <input type="number" id="ms-dodge-margin" min="0" max="200" style="width:52px;"></label></div>
+    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-branch-before-upg"> 未學分支優先於升級</label><label><input type="checkbox" id="ms-branch-once"> 分支只選1次(降權)</label></div>
+    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-buff-drop"> BUFF寶箱優先掉寶率</label><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label></div>
+    <div class="row" style="justify-content:space-between;"><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">短按WASD</option></select><label>緩衝 <input type="number" id="ms-dodge-margin" min="0" max="200" style="width:52px;"></label></div>
+    <div class="row"><label style="flex:1;">血量 ≤ <input type="number" id="ms-hp-threshold" min="1" max="100" style="width:52px;"> % 自動吸藥水</label></div>
     <div class="row"><label style="flex:1;">開局首選 <select id="ms-opening-skill" style="width:170px;"><option value="">依排序第 1 個</option></select></label><span id="ms-skill-count">0 筆</span></div>
     <div class="row"><input type="text" id="ms-skill-search" placeholder="搜尋中文技能/分支..." style="flex:1;min-width:110px;"><select id="ms-job-scope"><option value="current">本局/本職</option><option value="all">全職業</option></select><select id="ms-kind-filter"><option value="all">全部</option><option value="main">主技</option><option value="branch">分支</option><option value="talent">天賦</option></select></div>
     <div class="row"><select id="ms-skill-select" style="flex:1;min-width:0;"></select><button type="button" id="ms-skill-add">加入核心(4)</button></div>
@@ -1165,27 +1358,29 @@
     }
 
     const branchMap = new Map();
+    const branchLvByNorm = getBranchLevelMap(w);
+    const nameByNorm = new Map();
     for (const name of pickRuntime.pickedBranches) {
-      if (name) branchMap.set(name, Math.max(branchMap.get(name) || 0, 1));
+      if (name) nameByNorm.set(normName(name), name);
     }
-    for (const [name, lv] of pickRuntime.branchLevels.entries()) {
-      if (name) branchMap.set(name, Math.max(branchMap.get(name) || 0, Number(lv) || 1));
+    for (const name of pickRuntime.branchLevels.keys()) {
+      if (name) nameByNorm.set(normName(name), name);
     }
-    if (w?.talentTree?.nodes && w?.runTalents) {
-      for (const [id, lv] of Object.entries(w.runTalents)) {
-        const numLv = Number(lv) || 0;
-        const node = w.talentTree.nodes[id];
+    if (w?.talentTree?.nodes) {
+      for (const [id, node] of Object.entries(w.talentTree.nodes)) {
         const name = String(node?.name || w?.talentTree?.names?.[id] || '').trim();
-        if (numLv > 0 && name && !isGibberishName(name)) {
-          branchMap.set(name, Math.max(branchMap.get(name) || 0, numLv));
-        }
+        if (name && !isGibberishName(name)) nameByNorm.set(normName(name), name);
       }
     }
-    for (const [name, lv] of branchMap.entries()) {
-      const key = `branch:${normName(name)}`;
+    for (const [k, lv] of branchLvByNorm.entries()) {
+      const displayName = nameByNorm.get(k) || k;
+      branchMap.set(k, { name: displayName, lv: Math.max(branchMap.get(k)?.lv || 0, lv) });
+    }
+    for (const [k, entry] of branchMap.entries()) {
+      const key = `branch:${k}`;
       if (!seen.has(key)) {
         seen.add(key);
-        out.push({ name, kind: '分支', lv, isBranch: true });
+        out.push({ name: entry.name, kind: '分支', lv: entry.lv, isBranch: true });
       }
     }
 
@@ -1312,10 +1507,11 @@
     applyPreviewPos();
   };
 
-  window.addEventListener('resize', () => {
+  const onResize = () => {
     syncSubPanelsPos();
     if (previewBar.style.display !== 'none') applyPreviewPos();
-  });
+  };
+  trackListener(window, 'resize', onResize);
 
   learnedToggle.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1343,6 +1539,12 @@
     pickStore.previewPick = e.target.checked;
     if (!e.target.checked && pickRuntime.pending && !pickRuntime.pending.paused) clearPending(true);
     saveAllCfg();
+  });
+  panel.querySelector('#ms-branch-before-upg').checked = Boolean(pickStore.branchBeforeUpgrade);
+  panel.querySelector('#ms-branch-before-upg').addEventListener('change', (e) => {
+    pickStore.branchBeforeUpgrade = e.target.checked;
+    saveAllCfg();
+    decideAndPick(true);
   });
   panel.querySelector('#ms-dodge-enable').checked = Boolean(pickStore.dodgeEnabled);
   panel.querySelector('#ms-dodge-enable').addEventListener('change', (e) => {
@@ -1477,6 +1679,7 @@
     dodgeHazards,
     getSkillCatalog,
     saveAllCfg,
+    cleanup: () => window.__MS_CLEANUP?.(),
     getLastDiag: () => pickRuntime.lastDiag,
     resetRun: () => {
       clearRunCache(getWorld());
@@ -1533,6 +1736,7 @@
     learnedToggle.textContent = learnedOpen ? '技能▾' : '技能▸';
     renderPickStatus();
     if (learnedOpen) renderLearnedList();
+    else if (inStage) getBranchLevelMap(w);
     if (panel.style.display === 'flex' || (w?.data?.skills && !pickRuntime.lastCatalogSig)) populateSkillSelect(false);
     decideAndPick(false);
   };
