@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V1.27';
+  const VERSION = 'V1.28';
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PICK_CFG_KEY = 'ms:autoPickCfg:v1_final';
   const MAX_LV_KEY = 'ms:autoPickMaxLv:v1';
@@ -72,13 +72,17 @@
     return Boolean(item.isPotion || item.potion || /(potion|hp|mp|elixir|heal|mana|藥水|補血|補魔|恢復)/i.test(`${kind} ${name}`) || /^200\d{4}$/.test(id));
   }
 
+  let lastPullAt = 0;
   function pullPools(w) {
     const p = w?.player;
     if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return { total: 0, hpPct: 100 };
     const hp = getHpInfo(w);
     const allowPotions = hp.pct <= Number(pickStore.hpThresholdPct || 60);
-    let total = 0;
+    const now = Date.now();
+    if (now - lastPullAt < 360) return { total: 0, hpPct: hp.pct, allowPotions };
+    lastPullAt = now;
 
+    let total = 0;
     for (const pool of [w.drops, w.loot, w.lootGear, w.shCoins]) {
       if (!Array.isArray(pool)) continue;
       for (const item of pool) {
@@ -90,9 +94,9 @@
           item.pull = true;
           item.x = p.x;
           item.y = p.y;
-        } else {
-          item.x = p.x + (Math.random() - 0.5) * 8;
-          item.y = p.y + (Math.random() - 0.5) * 8;
+        } else if (Math.hypot(item.x - p.x, item.y - p.y) > 28) {
+          item.x = p.x + (Math.random() - 0.5) * 10;
+          item.y = p.y + (Math.random() - 0.5) * 10;
         }
         total++;
       }
@@ -123,18 +127,16 @@
     previewPick: true,
     dodgeEnabled: false,
     dodgeMode: 'pos',
-    dodgeMargin: 48,
-    dodgeStep: 64,
-    dodgeMaxStep: 130,
+    dodgeMargin: 56,
+    dodgeStep: 68,
+    dodgeMaxStep: 140,
     hpThresholdPct: 60,
     branchOnce: true,
     buffPreferDropRate: true,
-    allowBanCard: false,
+    allowBanReroll: false,
     maxBanPerRun: 2,
-    allowReroll: false,
     maxRerollPerRound: 2,
     fallbackSlot: 1,
-    minRarity: 0,
     kindFilter: 'all',
     jobScope: 'current',
     openingByJob: {},
@@ -145,7 +147,14 @@
   try {
     const saved = JSON.parse(localStorage.getItem(PICK_CFG_KEY) || 'null');
     if (saved && typeof saved === 'object') {
-      pickStore = { ...defaultStore, ...saved, byJob: { ...(saved.byJob || {}) }, openingByJob: { ...(saved.openingByJob || {}) } };
+      const migratedAllow = Boolean(saved.allowBanReroll ?? (saved.allowBanCard || saved.allowReroll));
+      pickStore = {
+        ...defaultStore,
+        ...saved,
+        allowBanReroll: migratedAllow,
+        byJob: { ...(saved.byJob || {}) },
+        openingByJob: { ...(saved.openingByJob || {}) },
+      };
     }
   } catch (_) {}
 
@@ -175,7 +184,6 @@
     return clamped;
   };
 
-  // 核心養成 4 槽（主技 / 分支可混搭）
   function getMainSlots() {
     const k = getJobKey();
     const raw = Array.isArray(pickStore.byJob[k]) ? pickStore.byJob[k] : [];
@@ -215,10 +223,28 @@
     document.dispatchEvent(new KeyboardEvent('keyup', opts));
   }
 
-  function pulseMoveKeys(dx, dy, holdMs = 190) {
+  function fireFullClick(el) {
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    const ptOpts = { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    const msOpts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: 1 };
+    if (typeof PointerEvent === 'function') {
+      el.dispatchEvent(new PointerEvent('pointerdown', ptOpts));
+      el.dispatchEvent(new PointerEvent('pointerup', ptOpts));
+    }
+    el.dispatchEvent(new MouseEvent('mousedown', msOpts));
+    el.dispatchEvent(new MouseEvent('mouseup', msOpts));
+    el.dispatchEvent(new MouseEvent('click', msOpts));
+    const innerBtn = el.querySelector('button,[role="button"]');
+    if (innerBtn) innerBtn.click();
+  }
+
+  function pulseMoveKeys(dx, dy, holdMs = 130) {
     const presses = [];
-    if (Math.abs(dx) > 0.2) presses.push(dx > 0 ? ['d', 'KeyD', 68] : ['a', 'KeyA', 65]);
-    if (Math.abs(dy) > 0.2) presses.push(dy > 0 ? ['s', 'KeyS', 83] : ['w', 'KeyW', 87]);
+    if (Math.abs(dx) > 0.22) presses.push(dx > 0 ? ['d', 'KeyD', 68] : ['a', 'KeyA', 65]);
+    if (Math.abs(dy) > 0.22) presses.push(dy > 0 ? ['s', 'KeyS', 83] : ['w', 'KeyW', 87]);
     for (const [key, code, keyCode] of presses) {
       const opts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
       window.dispatchEvent(new KeyboardEvent('keydown', opts));
@@ -289,14 +315,35 @@
 
   const pickRuntime = {
     lastSig: '', lastActionAt: 0, lastDodgeAt: 0, lastKeyAt: 0,
-    dodgeStatus: '關閉', rerollsUsedInSig: 0,
+    dodgeStatus: '關閉',
+    rerollsUsedInRun: 0,
+    rerollsUsedInSig: 0,
     banLeftInRun: Number(pickStore.maxBanPerRun) || 2,
     banUsedInSig: 0,
+    executingAction: false,
+    executingSince: 0,
     statusText: '待機', lastCatalogSig: '',
     pickedBranches: new Set(), branchLevels: new Map(),
     lastRunFp: '', lastJobKey: '', prevOwnedSum: 0, prevOwnedKeys: '', lastResetAt: 0, resettingUntil: 0,
-    pending: null, // { sig, type: 'pick'|'ban'|'reroll', chosen, reason, executeAt, remainingMs, paused, cancelled, btn }
+    pending: null,
   };
+
+  const getRerollLeftInRun = (winText = '', w = getWorld()) => {
+    const m = winText.match(/重抽\s*[（(]\s*剩\s*(\d+)\s*[）)]/);
+    if (m) return Number(m[1]);
+    if (typeof w?.rerolls === 'number') return w.rerolls;
+    return Math.max(0, (Number(pickStore.maxRerollPerRound) || 2) - pickRuntime.rerollsUsedInRun);
+  };
+
+  const syncCountsFromWin = (win) => {
+    if (!win) return;
+    const text = win.innerText || '';
+    const mB = text.match(/移除一張\s*[（(]\s*剩\s*(\d+)\s*[）)]/);
+    if (mB) pickRuntime.banLeftInRun = Number(mB[1]);
+  };
+
+  const isBanArmed = (win) => /取消移除/.test(win?.innerText || '');
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function clearPreviewHighlight() {
     document.querySelectorAll('.ms-card-preview-hl').forEach((el) => el.classList.remove('ms-card-preview-hl'));
@@ -310,9 +357,11 @@
 
   function clearRunCache(w) {
     pickRuntime.pickedBranches.clear(); pickRuntime.branchLevels.clear();
-    pickRuntime.lastSig = ''; pickRuntime.rerollsUsedInSig = 0; pickRuntime.lastCatalogSig = '';
+    pickRuntime.lastSig = ''; pickRuntime.rerollsUsedInRun = 0; pickRuntime.rerollsUsedInSig = 0; pickRuntime.lastCatalogSig = '';
     pickRuntime.banLeftInRun = Number(pickStore.maxBanPerRun) || 2;
     pickRuntime.banUsedInSig = 0;
+    pickRuntime.executingAction = false;
+    pickRuntime.executingSince = 0;
     pickRuntime.resettingUntil = Date.now() + 900;
     clearPending(true);
     const nodes = w?.talentTree?.nodes;
@@ -373,30 +422,66 @@
     return /啟用\s*Lv\.?\s*\d+/i.test(text) || (!text.includes('→') && !text.includes('已啟用') && !text.includes('升級'));
   }
 
-  function executeDecision(action) {
+  async function executeDecision(action) {
     const now = Date.now();
     clearPending(true);
 
     if (action.type === 'ban') {
-      pickRuntime.banLeftInRun = Math.max(0, pickRuntime.banLeftInRun - 1);
+      pickRuntime.executingAction = true;
+      pickRuntime.executingSince = now;
       pickRuntime.banUsedInSig++;
       pickRuntime.lastActionAt = now;
-      pickRuntime.statusText = `移除卡 [${action.chosen?.title || `鍵${action.chosen?.slot}`}] (剩${pickRuntime.banLeftInRun})`;
-      if (action.btn && !action.btn.disabled) {
-        action.btn.click();
-      } else {
+      try {
+        const win = document.querySelector('.ic-win');
+        const beforeSig = action.beforeSig || '';
+
+        if (win && !isBanArmed(win)) {
+          const gameBan = action.btn || [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
+          if (gameBan && !gameBan.disabled) gameBan.click();
+          else sendKey('x', 'KeyX', 88);
+          await wait(240);
+        }
+
         const targetEl = action.chosen?.el;
-        const banInCard = targetEl?.querySelector('button,[data-ban],[class*="ban"],[class*="remove"]');
-        if (banInCard) banInCard.click();
+        if (targetEl) fireFullClick(targetEl);
+        await wait(280);
+
+        const winAfterClick = document.querySelector('.ic-win');
+        if (winAfterClick && isBanArmed(winAfterClick)) {
+          const keyMap = { 1: ['1', 'Digit1', 49], 2: ['2', 'Digit2', 50], 3: ['3', 'Digit3', 51] };
+          const [k, c, kc] = keyMap[action.chosen?.slot] || keyMap[1];
+          sendKey(k, c, kc);
+          await wait(280);
+        }
+
+        const winEnd = document.querySelector('.ic-win');
+        syncCountsFromWin(winEnd);
+        const row = winEnd?.querySelector('.ic-row') || winEnd;
+        const afterCards = row ? [...row.children].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 60 && r.height > 80; }).slice(0, 3) : [];
+        const afterSig = afterCards.map((el, i) => `${i + 1}:${extractCardTitle((el.innerText || '').trim())}`).join('|');
+        const changed = !winEnd || !isBanArmed(winEnd) || (afterSig && afterSig !== beforeSig);
+
+        if (changed) {
+          if (!winEnd || !/移除一張\s*[（(]\s*剩\s*\d+\s*[）)]/.test(winEnd.innerText || '')) {
+            pickRuntime.banLeftInRun = Math.max(0, pickRuntime.banLeftInRun - 1);
+          }
+          pickRuntime.statusText = `移除卡 [${action.chosen?.title || `鍵${action.chosen?.slot}`}] (剩${pickRuntime.banLeftInRun})`;
+        } else {
+          pickRuntime.statusText = `移除未生效，請手動點卡或退出移除`;
+        }
+      } finally {
+        pickRuntime.executingAction = false;
+        pickRuntime.executingSince = 0;
+        renderPickStatus();
       }
-      renderPickStatus();
       return;
     }
 
     if (action.type === 'reroll') {
+      pickRuntime.rerollsUsedInRun++;
       pickRuntime.rerollsUsedInSig++;
       pickRuntime.lastActionAt = now;
-      pickRuntime.statusText = `5.R重選 (${pickRuntime.rerollsUsedInSig})`;
+      pickRuntime.statusText = `R重抽 (${pickRuntime.rerollsUsedInSig})`;
       if (action.btn && !action.btn.disabled) action.btn.click(); else sendKey('r', 'KeyR', 82);
       renderPickStatus();
       return;
@@ -431,19 +516,25 @@
   }
 
   function decideAndPick() {
+    const now = Date.now();
+    if (pickRuntime.executingAction && now - pickRuntime.executingSince > 3500) {
+      pickRuntime.executingAction = false;
+      pickRuntime.executingSince = 0;
+    }
     if (!pickStore.enabled) {
       clearPending(true);
       return;
     }
+    if (pickRuntime.executingAction) return;
     const win = document.querySelector('.ic-win');
     if (!win) {
       clearPending(true);
       return;
     }
+    syncCountsFromWin(win);
     const rect = win.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
 
-    const now = Date.now();
     const row = win.querySelector('.ic-row') || win;
     const items = [...row.children].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 60 && r.height > 80; }).slice(0, 3);
     if (!items.length) return;
@@ -507,7 +598,6 @@
       if (drop.length) { chosen = drop.sort((a, b) => b.rarity - a.rarity)[0]; reason = 'BUFF掉寶率'; }
     }
 
-    // 1) 紫+ 首技（僅針對主技）
     if (!chosen && effective[0] && effective[0].kind !== 'branch') {
       const first = effective[0];
       const ownedLv = ownedByName.get(first.name) || 0;
@@ -515,7 +605,6 @@
       if (hit) { chosen = hit; reason = `1.紫+首技 ${first.name}`; }
     }
 
-    // 2) 未學自定義 4 核心槽（主技／分支皆可）
     if (!chosen) {
       for (const s of effective) {
         if (s.kind === 'branch') {
@@ -531,13 +620,11 @@
       }
     }
 
-    // 3) 未學分支（含流派/形態/啟用 Lv.）
     if (!chosen) {
       const unBranch = cards.filter((c) => c.isUnlearnedBranch && !pickRuntime.pickedBranches.has(c.title)).sort((a, b) => b.rarity - a.rarity)[0];
       if (unBranch) { chosen = unBranch; reason = `3.未學分支 ${unBranch.title}`; }
     }
 
-    // 4) 自定義 4 核心槽升級（主技／分支依各自等級與 maxLv 判斷）
     if (!chosen) {
       for (const s of effective) {
         if (s.kind === 'branch') {
@@ -555,37 +642,37 @@
       }
     }
 
-    // 4.5) 選卡移除（每關最多 2 次，優先移除非核心且最低品質卡）
     let action = null;
-    if (!chosen && pickStore.allowBanCard && pickRuntime.banLeftInRun > 0 && pickRuntime.banUsedInSig < 1) {
+    const rerollLeft = getRerollLeftInRun(winText, w);
+    const banBtn = [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
+    const rerollBtn = [...win.querySelectorAll('button')].find((el) => /重抽/.test(el.innerText || ''));
+
+    if (!chosen && pickStore.allowBanReroll && pickRuntime.banLeftInRun > 0 && pickRuntime.banUsedInSig < 1 && (banBtn || isBanArmed(win))) {
       const coreNames = new Set(effective.map((s) => s.name));
       const banCandidate = [...cards].sort((a, b) => {
         const aCore = coreNames.has(a.title) ? 1 : 0;
         const bCore = coreNames.has(b.title) ? 1 : 0;
         return (aCore - bCore) || (a.rarity - b.rarity) || (a.slot - b.slot);
       })[0];
-      const banBtn = [...win.querySelectorAll('button')].find((el) => /(移除|淘汰|排除|ban)/i.test(el.innerText || ''));
-      if (banCandidate && (banBtn || banCandidate.el.querySelector('button,[data-ban],[class*="ban"],[class*="remove"]'))) {
-        action = { sig, type: 'ban', chosen: banCandidate, reason: `移除卡(剩${pickRuntime.banLeftInRun})`, btn: banBtn || null };
+      if (banCandidate) {
+        const beforeSig = cards.map((c) => `${c.slot}:${c.title}`).join('|');
+        action = { sig, type: 'ban', chosen: banCandidate, beforeSig, reason: `移除最低品階(剩${pickRuntime.banLeftInRun})`, btn: banBtn || null };
       }
     }
 
-    // 5) 確認無 1～4 條件才按 R 重選
-    if (!chosen && !action && pickStore.allowReroll) {
-      const m = winText.match(/重抽\s*[（(]\s*剩\s*(\d+)\s*[）)]/);
-      const left = m ? Number(m[1]) : (typeof w?.rerolls === 'number' ? w.rerolls : 0);
-      if (left > 0 && pickRuntime.rerollsUsedInSig < (Number(pickStore.maxRerollPerRound) || 2)) {
-        const btn = [...win.querySelectorAll('button')].find((el) => /重抽/.test(el.innerText || ''));
-        action = { sig, type: 'reroll', reason: '無1~4條件', btn };
-      }
+    if (!chosen && !action && pickStore.allowBanReroll && rerollLeft > 0 && pickRuntime.rerollsUsedInSig < (Number(pickStore.maxRerollPerRound) || 2)) {
+      action = { sig, type: 'reroll', reason: `R重抽(剩${rerollLeft})`, btn: rerollBtn || null };
     }
 
-    // 6) 已學分支
     if (!action && !chosen) {
       const b = cards.filter((c) => c.isBranch).sort((a, b) => b.rarity - a.rarity)[0];
       if (b) { chosen = b; reason = `6.已學分支 ${b.title}`; }
     }
-    if (!action && !chosen) { chosen = cards[0]; reason = '保底選 1'; }
+
+    if (!action && !chosen) {
+      chosen = [...cards].sort((a, b) => (b.rarity - a.rarity) || (a.slot - b.slot))[0];
+      reason = '最高品階';
+    }
     if (!action) action = { sig, type: 'pick', chosen, reason };
 
     if (pickStore.previewPick) {
@@ -609,36 +696,70 @@
 
   const distToSegment = (px, py, x1, y1, x2, y2) => {
     const vx = x2 - x1, vy = y2 - y1, len2 = vx * vx + vy * vy;
-    if (len2 < 1e-6) return { dist: Math.hypot(px - x1, py - y1), cx: x1, cy: y1 };
+    if (len2 < 1e-6) return { dist: Math.hypot(px - x1, py - y1), cx: x1, cy: y1, t: 0 };
     const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / len2));
-    return { dist: Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy)), cx: x1 + t * vx, cy: y1 + t * vy };
+    return { dist: Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy)), cx: x1 + t * vx, cy: y1 + t * vy, t };
   };
+
+  function getShotVel(s) {
+    let vx = Number(s.vx ?? s.velX ?? s.dx ?? 0);
+    let vy = Number(s.vy ?? s.velY ?? s.dy ?? 0);
+    if ((!vx && !vy) && typeof s.angle === 'number' && typeof s.speed === 'number') {
+      vx = Math.cos(s.angle) * s.speed;
+      vy = Math.sin(s.angle) * s.speed;
+    }
+    return { vx: Number.isFinite(vx) ? vx : 0, vy: Number.isFinite(vy) ? vy : 0 };
+  }
+
+  function isShotExpired(s, nowSec) {
+    if (!s || s.dead || s.done || s.hit || s.expired || s.fromPlayer || s.isPlayer || s.friendly) return true;
+    if (typeof s.until === 'number') {
+      const u = s.until > 1e11 ? s.until / 1000 : s.until;
+      if (u < 1e8 && u < nowSec) return true;
+    }
+    return false;
+  }
+
+  function clampArena(w, x, y, pad = 40) {
+    const half = Number(w?.arenaHalf);
+    if (!Number.isFinite(half) || half <= 0) return { x, y };
+    const limit = Math.max(60, half - pad);
+    return {
+      x: Math.max(-limit, Math.min(limit, x)),
+      y: Math.max(-limit, Math.min(limit, y)),
+    };
+  }
 
   function dodgeHazards(w = getWorld()) {
     if (!pickStore.dodgeEnabled) { pickRuntime.dodgeStatus = '關閉'; return; }
     if (!isInStage(w) || document.querySelector('.ic-win')) { pickRuntime.dodgeStatus = '暫停'; return; }
-    const p = w.player, margin = Math.max(0, Number(pickStore.dodgeMargin) || 48);
-    const baseStep = Math.max(36, Number(pickStore.dodgeStep) || 64), maxStep = Math.max(baseStep, Number(pickStore.dodgeMaxStep) || 130);
+    const p = w.player;
+    const margin = Math.max(0, Number(pickStore.dodgeMargin) || 56);
+    const baseStep = Math.max(36, Number(pickStore.dodgeStep) || 68);
+    const maxStep = Math.max(baseStep, Number(pickStore.dodgeMaxStep) || 140);
     const nowSec = performance.now() / 1000;
-    let pushX = 0, pushY = 0, threats = 0, maxPen = 0;
+
+    const threats = [];
 
     if (Array.isArray(w.warns)) {
       for (const h of w.warns) {
         if (!h || h.done || h.expired || h.dead) continue;
-        const rx = (Number(h.rx ?? h.r ?? h.radius ?? 95) || 95) + margin, ry = (Number(h.ry ?? h.r ?? rx) || rx) + margin;
+        const rx = (Number(h.rx ?? h.r ?? h.radius ?? 95) || 95) + margin;
+        const ry = (Number(h.ry ?? h.r ?? rx) || rx) + margin;
         if (typeof h.x2 === 'number' && typeof h.y2 === 'number' && typeof h.x === 'number' && typeof h.y === 'number') {
           const seg = distToSegment(p.x, p.y, h.x, h.y, h.x2, h.y2);
-          if (seg.dist < rx * 1.15) {
-            maxPen = Math.max(maxPen, rx * 1.15 - seg.dist);
+          if (seg.dist < rx * 1.2) {
+            const pen = rx * 1.2 - seg.dist;
             const dx = p.x - seg.cx, dy = p.y - seg.cy, d = Math.hypot(dx, dy) || 1;
-            pushX += (dx / d) * 3.2; pushY += (dy / d) * 3.2; threats++;
+            threats.push({ score: 120 + pen * 2, pen, vx: (dx / d) * 3.4, vy: (dy / d) * 3.4 });
           }
         } else if (typeof h.x === 'number' && typeof h.y === 'number') {
-          const dx = p.x - h.x, dy = p.y - h.y, norm = Math.hypot(dx / Math.max(1, rx), dy / Math.max(1, ry));
-          if (norm < 1.2) {
-            maxPen = Math.max(maxPen, (1.2 - norm) * Math.max(rx, ry));
+          const dx = p.x - h.x, dy = p.y - h.y;
+          const norm = Math.hypot(dx / Math.max(1, rx), dy / Math.max(1, ry));
+          if (norm < 1.25) {
+            const pen = (1.25 - norm) * Math.max(rx, ry);
             const d = Math.hypot(dx, dy) || 1;
-            pushX += (dx / d) * 3.5; pushY += (dy / d) * 3.5; threats++;
+            threats.push({ score: 110 + pen * 2, pen, vx: (dx / d) * 3.5, vy: (dy / d) * 3.5 });
           }
         }
       }
@@ -647,35 +768,80 @@
     const pools = [w.mobShots, w.enemyShots, w.bullets, w.projectiles, w.hazards].filter(Array.isArray);
     for (const pool of pools) {
       for (const s of pool) {
-        if (!s || s.dead || s.done || s.hit || s.fromPlayer || s.isPlayer || s.friendly) continue;
+        if (isShotExpired(s, nowSec)) continue;
         if (typeof s.x !== 'number' || typeof s.y !== 'number') continue;
-        if (typeof s.until === 'number' && s.until < 1e6 && s.until < nowSec) continue;
-        const vx = Number(s.vx) || 0, vy = Number(s.vy) || 0, dist = Math.hypot(s.x - p.x, s.y - p.y);
-        const fx = s.x + vx * 0.7, fy = s.y + vy * 0.7, nextDist = Math.hypot(fx - p.x, fy - p.y);
-        const safeR = Math.max(85, Number(s.r ?? s.radius ?? 0) || 0) + margin;
-        if (dist < safeR || nextDist < safeR * 1.05 || (nextDist < dist && dist < 500)) {
-          maxPen = Math.max(maxPen, Math.max(32, safeR - Math.min(dist, nextDist)) * 0.8);
-          const dx = p.x - fx, dy = p.y - fy, d = Math.hypot(dx, dy) || 1;
-          const perpX = -vy, perpY = vx, pLen = Math.hypot(perpX, perpY) || 1;
-          const side = (p.x - s.x) * perpX + (p.y - s.y) * perpY >= 0 ? 1 : -1;
-          pushX += (dx / d) * 2.4 + (perpX / pLen) * side * 1.5; pushY += (dy / d) * 2.4 + (perpY / pLen) * side * 1.5; threats++;
+        const { vx, vy } = getShotVel(s);
+        const speed = Math.hypot(vx, vy);
+        const rpx = p.x - s.x, rpy = p.y - s.y;
+        const dist = Math.hypot(rpx, rpy);
+        const safeR = Math.max(92, Number(s.r ?? s.radius ?? 0) || 0) + margin;
+
+        let corridorDist = dist;
+        let ttc = 99;
+        let approaching = false;
+
+        if (speed > 1) {
+          const ux = vx / speed, uy = vy / speed;
+          const proj = rpx * ux + rpy * uy;
+          if (proj > -safeR * 0.4) {
+            const perp = Math.abs(rpx * uy - rpy * ux);
+            corridorDist = proj < 0 ? dist : perp;
+            ttc = Math.max(0, (proj - safeR * 0.5) / speed);
+            approaching = proj > 0 && ttc < 1.35;
+          }
         }
+
+        const horizon = Math.max(420, speed * 1.15);
+        const inThreat = dist < safeR || (approaching && corridorDist < safeR * 1.35 && dist < horizon);
+        if (!inThreat) continue;
+
+        const pen = Math.max(36, safeR - Math.min(dist, corridorDist));
+        const perpX = speed > 1 ? -vy / speed : 0;
+        const perpY = speed > 1 ? vx / speed : 0;
+        const side = (rpx * perpX + rpy * perpY) >= 0 ? 1 : -1;
+
+        const awayLen = dist || 1;
+        const awayX = rpx / awayLen, awayY = rpy / awayLen;
+
+        const dirX = awayX * 1.45 + perpX * side * 2.55;
+        const dirY = awayY * 1.45 + perpY * side * 2.55;
+        const urg = (approaching ? 260 : 90) + Math.max(0, (1.4 - Math.min(1.4, ttc)) * 180) + pen * 1.8;
+        threats.push({ score: urg, pen, vx: dirX, vy: dirY });
       }
     }
 
-    if (!threats) { pickRuntime.dodgeStatus = '安全'; return; }
+    if (!threats.length) { pickRuntime.dodgeStatus = '安全'; return; }
+
+    threats.sort((a, b) => b.score - a.score);
+    const top = threats.slice(0, 3);
+    let pushX = 0, pushY = 0, maxPen = 0, weightSum = 0;
+    for (let i = 0; i < top.length; i++) {
+      const wgt = i === 0 ? 1 : 0.45 / i;
+      pushX += top[i].vx * wgt;
+      pushY += top[i].vy * wgt;
+      weightSum += wgt;
+      if (top[i].pen > maxPen) maxPen = top[i].pen;
+    }
+
     const now = Date.now();
-    if (now - pickRuntime.lastDodgeAt < 80) return;
+    const minGap = pickStore.dodgeMode === 'key' ? 95 : 55;
+    if (now - pickRuntime.lastDodgeAt < minGap) return;
     pickRuntime.lastDodgeAt = now;
-    const len = Math.hypot(pushX, pushY) || 1, nx = pushX / len, ny = pushY / len;
-    const step = Math.min(maxStep, Math.max(baseStep, baseStep + maxPen * 0.7));
+
+    const len = Math.hypot(pushX, pushY) || 1;
+    const nx = pushX / len, ny = pushY / len;
+    const step = Math.min(maxStep, Math.max(baseStep, baseStep + maxPen * 0.78));
+
     if (pickStore.dodgeMode === 'key') {
-      if (now - pickRuntime.lastKeyAt < 130) return;
-      pickRuntime.lastKeyAt = now; pulseMoveKeys(nx, ny, step > 85 ? 250 : 170);
-      pickRuntime.dodgeStatus = `閃避(${threats}) 鍵位 ${Math.round(step)}`;
+      if (now - pickRuntime.lastKeyAt < 95) return;
+      pickRuntime.lastKeyAt = now;
+      pulseMoveKeys(nx, ny, step > 90 ? 190 : 125);
+      pickRuntime.dodgeStatus = `閃避(${threats.length}/${weightSum.toFixed(1)}) 鍵位 ${Math.round(step)}`;
     } else {
-      p.x += nx * step; p.y += ny * step;
-      pickRuntime.dodgeStatus = `閃避(${threats}) 位移 ${Math.round(step)}`;
+      const clamped = clampArena(w, p.x + nx * step, p.y + ny * step);
+      p.x = clamped.x;
+      p.y = clamped.y;
+      pickRuntime.dodgeStatus = `閃避(${threats.length}) 位移 ${Math.round(step)}`;
     }
   }
 
@@ -758,16 +924,18 @@
     <div class="row"><input type="text" id="ms-skill-search" placeholder="搜尋中文技能/分支..." style="flex:1;min-width:110px;"><select id="ms-job-scope"><option value="current">本局/本職</option><option value="all">全職業</option></select><select id="ms-kind-filter"><option value="all">全部</option><option value="main">主技</option><option value="branch">分支</option><option value="talent">天賦</option></select></div>
     <div class="row"><select id="ms-skill-select" style="flex:1;min-width:0;"></select><button type="button" id="ms-skill-add">加入核心(4)</button></div>
     <div class="prio-list" id="ms-prio-list"></div>
-    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-allow-ban"> 移除卡(剩<span id="ms-ban-left">2</span>次)</label><label><input type="checkbox" id="ms-allow-reroll"> 允許R重抽</label></div>
-    <div class="row"><label style="flex:1;">保底品質 <select id="ms-min-rarity"><option value="0">不限</option><option value="1">綠以上</option><option value="2">藍以上</option><option value="3">紫以上</option><option value="4">金以上</option><option value="5">紅</option></select></label></div>
+    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-allow-ban-reroll"> 移除一張+R重抽</label><span style="color:#ffd778;font-size:11px;">移除剩 <strong id="ms-ban-left">2</strong>｜重抽剩 <strong id="ms-reroll-left">2</strong></span></div>
     <div class="row" style="justify-content:space-between;color:#bfa97a;"><span id="ms-pick-status">狀態: 待機</span><span id="ms-dodge-status">閃避: 關閉</span></div>
   `;
 
   const KIND_TEXT = { main: '主技', branch: '分支', talent: '天賦' };
   const renderPickStatus = () => {
+    const win = document.querySelector('.ic-win');
+    const rerollLeft = getRerollLeftInRun(win?.innerText || '', getWorld());
     const st = panel.querySelector('#ms-pick-status'); if (st) st.textContent = `狀態: ${pickRuntime.statusText}`;
     const ds = panel.querySelector('#ms-dodge-status'); if (ds) ds.textContent = `閃避: ${pickRuntime.dodgeStatus}`;
     const bl = panel.querySelector('#ms-ban-left'); if (bl) bl.textContent = String(pickRuntime.banLeftInRun);
+    const rl = panel.querySelector('#ms-reroll-left'); if (rl) rl.textContent = String(rerollLeft);
   };
   const syncOpeningSelect = () => {
     const sel = panel.querySelector('#ms-opening-skill'), slots = getMainSlots(), cur = getOpeningSkill();
@@ -849,8 +1017,8 @@
   panel.querySelector('#ms-dodge-enable').addEventListener('change', (e) => { pickStore.dodgeEnabled = e.target.checked; saveAllCfg(); });
   panel.querySelector('#ms-dodge-mode').value = pickStore.dodgeMode || 'pos';
   panel.querySelector('#ms-dodge-mode').addEventListener('change', (e) => { pickStore.dodgeMode = e.target.value; saveAllCfg(); });
-  const marginEl = panel.querySelector('#ms-dodge-margin'); marginEl.value = String(pickStore.dodgeMargin ?? 48);
-  marginEl.addEventListener('change', (e) => { pickStore.dodgeMargin = Math.max(0, Math.min(200, Number(e.target.value) || 48)); saveAllCfg(); });
+  const marginEl = panel.querySelector('#ms-dodge-margin'); marginEl.value = String(pickStore.dodgeMargin ?? 56);
+  marginEl.addEventListener('change', (e) => { pickStore.dodgeMargin = Math.max(0, Math.min(200, Number(e.target.value) || 56)); saveAllCfg(); });
   panel.querySelector('#ms-branch-once').checked = Boolean(pickStore.branchOnce);
   panel.querySelector('#ms-branch-once').addEventListener('change', (e) => { pickStore.branchOnce = e.target.checked; saveAllCfg(); });
   panel.querySelector('#ms-buff-drop').checked = Boolean(pickStore.buffPreferDropRate);
@@ -876,12 +1044,8 @@
     saveAllCfg();
     renderPrioList();
   });
-  panel.querySelector('#ms-allow-ban').checked = Boolean(pickStore.allowBanCard);
-  panel.querySelector('#ms-allow-ban').addEventListener('change', (e) => { pickStore.allowBanCard = e.target.checked; saveAllCfg(); });
-  panel.querySelector('#ms-min-rarity').value = String(pickStore.minRarity);
-  panel.querySelector('#ms-min-rarity').addEventListener('change', (e) => { pickStore.minRarity = Number(e.target.value) || 0; saveAllCfg(); });
-  panel.querySelector('#ms-allow-reroll').checked = pickStore.allowReroll;
-  panel.querySelector('#ms-allow-reroll').addEventListener('change', (e) => { pickStore.allowReroll = e.target.checked; saveAllCfg(); });
+  panel.querySelector('#ms-allow-ban-reroll').checked = Boolean(pickStore.allowBanReroll);
+  panel.querySelector('#ms-allow-ban-reroll').addEventListener('change', (e) => { pickStore.allowBanReroll = e.target.checked; saveAllCfg(); });
 
   btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); const r = wrap.getBoundingClientRect(); wrap.style.left = `${r.left}px`; wrap.style.top = `${r.top}px`; wrap.style.right = 'auto'; drag = { id: e.pointerId, x: e.clientX, y: e.clientY, l: r.left, t: r.top, moved: false }; try { btn.setPointerCapture(e.pointerId); } catch (_) {} }, true);
   btn.addEventListener('pointermove', (e) => { if (!drag || e.pointerId !== drag.id) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true; if (drag.moved) { wrap.style.left = `${drag.l + dx}px`; wrap.style.top = `${drag.t + dy}px`; syncSubPanelsPos(); } }, true);
@@ -925,7 +1089,8 @@
     }
     btn.classList.toggle('is-active', stagePullActive);
     learnedToggle.textContent = learnedOpen ? '技能▾' : '技能▸';
-    renderPickStatus(); syncSubPanelsPos();
+    if (panel.style.display === 'flex') renderPickStatus();
+    syncSubPanelsPos();
     if (learnedOpen) renderLearnedList();
     if (panel.style.display === 'flex' || (w?.data?.skills && !pickRuntime.lastCatalogSig)) populateSkillSelect(false);
     decideAndPick();
