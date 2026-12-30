@@ -6,52 +6,130 @@
   const MAX_LV_KEY = 'ms:autoPickMaxLv:v1';
   const LEARNED_OPEN_KEY = 'ms:learnedOpen:v1';
 
-  document.getElementById('ms-tun-wrap')?.remove();
-  document.getElementById('ms-pull-btn')?.remove();
-  document.getElementById('ms-pick-panel')?.remove();
-  document.getElementById('ms-learned-panel')?.remove();
-  document.getElementById('ms-preview-bar')?.remove();
-  document.getElementById('ms-tun-style')?.remove();
+  // 清理舊版 DOM、監聽器與計時器
+  for (const id of [
+    'ms-tun-wrap',
+    'ms-pull-btn',
+    'ms-pick-panel',
+    'ms-learned-panel',
+    'ms-preview-bar',
+    'ms-tun-style',
+  ]) {
+    document.getElementById(id)?.remove();
+  }
   if (window.__MS_IC_OBS) {
     window.__MS_IC_OBS.disconnect();
     window.__MS_IC_OBS = null;
   }
-  clearInterval(window.__MS_TUN_TIMER);
-  clearInterval(window.__MS_DODGE_BRIDGE_TIMER);
-  clearInterval(window.__MS_RUN_WATCH_TIMER);
-  clearInterval(window.__MS_RUN_WATCH_V119);
-  clearInterval(window.__MS_JOB_WATCH_V124);
+  for (const k of [
+    '__MS_TUN_TIMER',
+    '__MS_DODGE_BRIDGE_TIMER',
+    '__MS_RUN_WATCH_TIMER',
+    '__MS_RUN_WATCH_V119',
+    '__MS_JOB_WATCH_V124',
+  ]) {
+    if (window[k]) {
+      clearInterval(window[k]);
+      window[k] = null;
+    }
+  }
 
-  if (!window.__MS_WM_HOOKED) {
+  const escapeHtml = (s = '') =>
+    String(s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+  const isEditableTarget = (el) => {
+    if (!el || !(el instanceof Element)) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+  };
+
+  // 收斂 WeakMap 鉤子：僅在尚未抓到或世界失效時加強檢查，並支援復原
+  const nonWorldCache = new WeakSet();
+  const installWorldHook = () => {
+    if (window.__MS_WM_HOOKED) return;
     window.__MS_WM_HOOKED = true;
     const rawGet = WeakMap.prototype.get;
+    window.__MS_RAW_WM_GET = rawGet;
+
     WeakMap.prototype.get = function (k) {
       const v = rawGet.call(this, k);
-      if (k && typeof k === 'object' && k.player && ('drops' in k || 'loot' in k || 'lootGear' in k || k.data?.skills || Array.isArray(k.warns) || Array.isArray(k.mobShots))) {
-        window.__w = k;
+      if (k && typeof k === 'object' && !nonWorldCache.has(k)) {
+        const cur = window.__w;
+        const needRefresh = !cur || !cur.player || (cur.ended || cur.inLobby || cur.lobby);
+        if (needRefresh || k === cur) {
+          if (
+            k.player &&
+            ('drops' in k ||
+              'loot' in k ||
+              'lootGear' in k ||
+              k.data?.skills ||
+              Array.isArray(k.warns) ||
+              Array.isArray(k.mobShots))
+          ) {
+            window.__w = k;
+          } else if (!needRefresh) {
+            nonWorldCache.add(k);
+          }
+        }
       }
       return v;
     };
-  }
+  };
 
+  const restoreWorldHook = () => {
+    if (window.__MS_WM_HOOKED && typeof window.__MS_RAW_WM_GET === 'function') {
+      WeakMap.prototype.get = window.__MS_RAW_WM_GET;
+      window.__MS_WM_HOOKED = false;
+    }
+  };
+
+  installWorldHook();
   const getWorld = () => window.__w || null;
 
   const JOB_LABELS = {
-    fp: '火毒路線', il: '冰雷路線', bs: '主教/輔助路線',
-    hero: '英雄/戰士路線', bow: '弓箭手路線', shad: '暗影/盜賊路線', shadower: '暗影/盜賊路線',
+    fp: '火毒路線',
+    il: '冰雷路線',
+    bs: '主教/輔助路線',
+    hero: '英雄/戰士路線',
+    bow: '弓箭手路線',
+    shad: '暗影/盜賊路線',
+    shadower: '暗影/盜賊路線',
   };
-  const formatJobLabel = (job) => !job ? '未偵測' : (JOB_LABELS[String(job).toLowerCase()] ? `${JOB_LABELS[String(job).toLowerCase()]} (${job})` : `職業代號 ${job}`);
+
+  const formatJobLabel = (job) => {
+    if (!job) return '未偵測';
+    const low = String(job).toLowerCase();
+    return JOB_LABELS[low] ? `${JOB_LABELS[low]} (${job})` : `職業代號 ${job}`;
+  };
 
   function isInStage(w) {
     const p = w?.player;
     if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return false;
     if (w.gameOver || w.isGameOver || w.ended || w.inLobby || w.lobby) return false;
-    return Array.isArray(w.drops) || Array.isArray(w.loot) || Array.isArray(w.lootGear) || Array.isArray(w.mobs) || Array.isArray(w.warns) || Array.isArray(w.mobShots);
+    return (
+      Array.isArray(w.drops) ||
+      Array.isArray(w.loot) ||
+      Array.isArray(w.lootGear) ||
+      Array.isArray(w.mobs) ||
+      Array.isArray(w.warns) ||
+      Array.isArray(w.mobShots)
+    );
   }
 
   function getHpInfo(w) {
     if (!w) return { ratio: 1, pct: 100 };
-    const pairs = [['hp', 'maxHp'], ['hp', 'hpMax'], ['curHp', 'maxHp'], ['life', 'maxLife'], ['hp', 'max']];
+    const pairs = [
+      ['hp', 'maxHp'],
+      ['hp', 'hpMax'],
+      ['curHp', 'maxHp'],
+      ['life', 'maxLife'],
+      ['hp', 'max'],
+    ];
     for (const obj of [w.P, w.player, w.stats, w.P?.stats, w.player?.stats, w]) {
       if (!obj || typeof obj !== 'object') continue;
       for (const [a, b] of pairs) {
@@ -64,39 +142,47 @@
     return { ratio: 1, pct: 100 };
   }
 
+  const POTION_RE = /(potion|hp|mp|elixir|heal|mana|藥水|補血|補魔|恢復)/i;
   function isPotion(item) {
     if (!item || typeof item !== 'object') return false;
+    if (item.isPotion || item.potion) return true;
     const kind = String(item.kind || item.type || item.category || item.slot || '').toLowerCase();
     const name = String(item.name || item.title || item.label || '');
     const id = String(item.id ?? item.itemId ?? item.code ?? '');
-    return Boolean(item.isPotion || item.potion || /(potion|hp|mp|elixir|heal|mana|藥水|補血|補魔|恢復)/i.test(`${kind} ${name}`) || /^200\d{4}$/.test(id));
+    return POTION_RE.test(`${kind} ${name}`) || /^200\d{4}$/.test(id);
   }
 
-  let lastPullAt = 0;
-  function pullPools(w) {
+  function pullPools(w, batchLimit = 220) {
     const p = w?.player;
-    if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return { total: 0, hpPct: 100 };
+    if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') {
+      return { total: 0, hpPct: 100, allowPotions: false };
+    }
     const hp = getHpInfo(w);
     const allowPotions = hp.pct <= Number(pickStore.hpThresholdPct || 60);
-    const now = Date.now();
-    if (now - lastPullAt < 360) return { total: 0, hpPct: hp.pct, allowPotions };
-    lastPullAt = now;
-
     let total = 0;
-    for (const pool of [w.drops, w.loot, w.lootGear, w.shCoins]) {
-      if (!Array.isArray(pool)) continue;
-      for (const item of pool) {
+
+    // 優先處理裝備/戰利品池，再分批處理一般掉落池（避免 drops 破 400 時單次卡頓）
+    const pools = [w.lootGear, w.loot, w.shCoins, w.drops];
+    for (const pool of pools) {
+      if (!Array.isArray(pool) || !pool.length) continue;
+      const isGearOrCoin = pool !== w.drops;
+      const limit = isGearOrCoin ? pool.length : Math.min(pool.length, batchLimit);
+      for (let i = 0; i < limit; i++) {
+        const item = pool[i];
         if (!item || typeof item !== 'object' || item.dead || item.picked || item.collected || item.opened) continue;
         if (typeof item.x !== 'number' || typeof item.y !== 'number') continue;
-        if (pool !== w.shCoins && !allowPotions && isPotion(item)) continue;
+        if (pool === w.drops && !allowPotions && isPotion(item)) continue;
         if ('pull' in item) item.pull = true;
         if (item.kind === 'coinchest' || item.kind === 'magnet') {
           item.pull = true;
           item.x = p.x;
           item.y = p.y;
-        } else if (Math.hypot(item.x - p.x, item.y - p.y) > 28) {
-          item.x = p.x + (Math.random() - 0.5) * 10;
-          item.y = p.y + (Math.random() - 0.5) * 10;
+        } else {
+          const dist = Math.hypot(item.x - p.x, item.y - p.y);
+          if (dist > 14 || isGearOrCoin) {
+            item.x = p.x + (Math.random() - 0.5) * 8;
+            item.y = p.y + (Math.random() - 0.5) * 8;
+          }
         }
         total++;
       }
@@ -109,10 +195,17 @@
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
-      const actx = new AudioCtx(), osc = actx.createOscillator(), gain = actx.createGain();
-      osc.type = 'triangle'; osc.frequency.setValueAtTime(freq, actx.currentTime);
-      gain.gain.setValueAtTime(0.04, actx.currentTime); gain.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + duration);
-      osc.connect(gain); gain.connect(actx.destination); osc.start(); osc.stop(actx.currentTime + duration);
+      const actx = new AudioCtx();
+      const osc = actx.createOscillator();
+      const gain = actx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, actx.currentTime);
+      gain.gain.setValueAtTime(0.04, actx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(actx.destination);
+      osc.start();
+      osc.stop(actx.currentTime + duration);
       setTimeout(() => actx.close().catch(() => {}), (duration + 0.05) * 1000);
     } catch (_) {}
   }
@@ -127,9 +220,9 @@
     previewPick: true,
     dodgeEnabled: false,
     dodgeMode: 'pos',
-    dodgeMargin: 56,
-    dodgeStep: 68,
-    dodgeMaxStep: 140,
+    dodgeMargin: 48,
+    dodgeStep: 64,
+    dodgeMaxStep: 130,
     hpThresholdPct: 60,
     branchOnce: true,
     buffPreferDropRate: true,
@@ -184,21 +277,35 @@
     return clamped;
   };
 
-  function getMainSlots() {
+  function getMainSlots(persistIfChanged = false) {
     const k = getJobKey();
     const raw = Array.isArray(pickStore.byJob[k]) ? pickStore.byJob[k] : [];
-    const normalized = raw.slice(0, 4).map((entry) => {
-      const name = typeof entry === 'string' ? entry : String(entry?.name || '');
-      if (!name) return null;
-      const kind = entry?.kind === 'branch' ? 'branch' : 'main';
-      const savedLv = getSavedMaxLv(k, name);
-      const entryLv = typeof entry === 'object' ? Number(entry?.maxLv) : NaN;
-      const fallbackLv = kind === 'branch' ? 1 : (name === '毒霧' ? 6 : 99);
-      const maxLv = savedLv ?? (Number.isFinite(entryLv) && entryLv >= 1 && entryLv <= 99 ? entryLv : fallbackLv);
-      maxLvMap[makeLvKey(k, name)] = maxLv;
-      return { name, kind, maxLv };
-    }).filter(Boolean);
-    pickStore.byJob[k] = normalized.map((x) => ({ name: x.name, kind: x.kind, maxLv: x.maxLv }));
+    let changed = false;
+    const normalized = raw
+      .slice(0, 4)
+      .map((entry) => {
+        const name = typeof entry === 'string' ? entry : String(entry?.name || '');
+        if (!name) {
+          changed = true;
+          return null;
+        }
+        const kind = entry?.kind === 'branch' ? 'branch' : 'main';
+        const savedLv = getSavedMaxLv(k, name);
+        const entryLv = typeof entry === 'object' ? Number(entry?.maxLv) : NaN;
+        const fallbackLv = kind === 'branch' ? 1 : name === '毒霧' ? 6 : 99;
+        const maxLv = savedLv ?? (Number.isFinite(entryLv) && entryLv >= 1 && entryLv <= 99 ? entryLv : fallbackLv);
+        if (maxLvMap[makeLvKey(k, name)] !== maxLv) {
+          maxLvMap[makeLvKey(k, name)] = maxLv;
+          changed = true;
+        }
+        if (typeof entry === 'string' || entry?.kind !== kind || entry?.maxLv !== maxLv) changed = true;
+        return { name, kind, maxLv };
+      })
+      .filter(Boolean);
+    if (persistIfChanged && changed) {
+      pickStore.byJob[k] = normalized.map((x) => ({ name: x.name, kind: x.kind, maxLv: x.maxLv }));
+      saveAllCfg();
+    }
     return normalized;
   }
 
@@ -206,10 +313,19 @@
     const val = String(pickStore.openingByJob[getJobKey()] || '').trim();
     return getMainSlots().some((s) => s.name === val) ? val : '';
   };
-  const setOpeningSkill = (name) => { pickStore.openingByJob[getJobKey()] = String(name || '').trim(); saveAllCfg(); };
+  const setOpeningSkill = (name) => {
+    pickStore.openingByJob[getJobKey()] = String(name || '').trim();
+    saveAllCfg();
+  };
 
   const detectRarity = (text = '') => {
-    for (const [rank, keys] of [[5, ['紅色', '紅']], [4, ['金色', '金']], [3, ['紫色', '紫']], [2, ['藍色', '藍']], [1, ['綠色', '綠']]]) {
+    for (const [rank, keys] of [
+      [5, ['紅色', '紅']],
+      [4, ['金色', '金']],
+      [3, ['紫色', '紫']],
+      [2, ['藍色', '藍']],
+      [1, ['綠色', '綠']],
+    ]) {
       if (keys.some((k) => text.includes(`${k}強化`) || text.includes(`${k}品質`))) return rank;
     }
     return 0;
@@ -241,10 +357,11 @@
     if (innerBtn) innerBtn.click();
   }
 
-  function pulseMoveKeys(dx, dy, holdMs = 130) {
+  function pulseMoveKeys(dx, dy, holdMs = 190) {
+    if (isEditableTarget(document.activeElement)) return;
     const presses = [];
-    if (Math.abs(dx) > 0.22) presses.push(dx > 0 ? ['d', 'KeyD', 68] : ['a', 'KeyA', 65]);
-    if (Math.abs(dy) > 0.22) presses.push(dy > 0 ? ['s', 'KeyS', 83] : ['w', 'KeyW', 87]);
+    if (Math.abs(dx) > 0.2) presses.push(dx > 0 ? ['d', 'KeyD', 68] : ['a', 'KeyA', 65]);
+    if (Math.abs(dy) > 0.2) presses.push(dy > 0 ? ['s', 'KeyS', 83] : ['w', 'KeyW', 87]);
     for (const [key, code, keyCode] of presses) {
       const opts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
       window.dispatchEvent(new KeyboardEvent('keydown', opts));
@@ -271,7 +388,10 @@
     const o = w?.owned;
     if (!o || typeof o !== 'object') return { sum: 0, keys: '' };
     const entries = Object.entries(o).filter(([, v]) => (Number(v) || 0) > 0);
-    return { sum: entries.reduce((a, [, v]) => a + (Number(v) || 0), 0), keys: entries.map(([k, v]) => `${k}:${v}`).sort().join(',') };
+    return {
+      sum: entries.reduce((a, [, v]) => a + (Number(v) || 0), 0),
+      keys: entries.map(([k, v]) => `${k}:${v}`).sort().join(','),
+    };
   }
 
   function extractCardTitle(cardText = '') {
@@ -281,7 +401,10 @@
   }
 
   function getSkillCatalog(searchText = '', kindFilter = 'all', jobScope = 'current') {
-    const w = getWorld(), ownedByName = getOwnedSkillMap(w), q = String(searchText || '').trim().toLowerCase(), map = new Map();
+    const w = getWorld();
+    const ownedByName = getOwnedSkillMap(w);
+    const q = String(searchText || '').trim().toLowerCase();
+    const map = new Map();
     const add = (id, name, kind, ownedLv = 0, isCurrentJob = true, parentSkill = '') => {
       const cleanName = String(name || '').trim();
       if (!cleanName || cleanName.length > 24 || isGibberishName(cleanName)) return;
@@ -304,38 +427,60 @@
       }
     }
     if (w?.talentTree?.names) {
-      for (const [id, name] of Object.entries(w.talentTree.names)) add(id, name, 'talent', Number(w?.runTalents?.[id] || 0), true, '');
+      for (const [id, name] of Object.entries(w.talentTree.names)) {
+        add(id, name, 'talent', Number(w?.runTalents?.[id] || 0), true, '');
+      }
     }
     let list = [...map.values()];
     if (kindFilter !== 'all') list = list.filter((x) => x.kind === kindFilter);
-    if (jobScope === 'current') { const f = list.filter((x) => x.isCurrentJob); if (f.length) list = f; }
+    if (jobScope === 'current') {
+      const f = list.filter((x) => x.isCurrentJob);
+      if (f.length) list = f;
+    }
     const order = { main: 0, branch: 1, talent: 2 };
-    return list.sort((a, b) => (b.ownedLv - a.ownedLv) || ((order[a.kind] ?? 9) - (order[b.kind] ?? 9)) || a.name.localeCompare(b.name, 'zh-Hant'));
+    return list.sort(
+      (a, b) => b.ownedLv - a.ownedLv || (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || a.name.localeCompare(b.name, 'zh-Hant')
+    );
   }
 
   const pickRuntime = {
-    lastSig: '', lastActionAt: 0, lastDodgeAt: 0, lastKeyAt: 0,
+    seq: 0,
+    lastSig: '',
+    lastActionAt: 0,
+    lastDodgeAt: 0,
+    lastPullAt: 0,
+    lastKeyAt: 0,
     dodgeStatus: '關閉',
     rerollsUsedInRun: 0,
     rerollsUsedInSig: 0,
     banLeftInRun: Number(pickStore.maxBanPerRun) || 2,
     banUsedInSig: 0,
     executingAction: false,
-    executingSince: 0,
-    statusText: '待機', lastCatalogSig: '',
-    pickedBranches: new Set(), branchLevels: new Map(),
-    lastRunFp: '', lastJobKey: '', prevOwnedSum: 0, prevOwnedKeys: '', lastResetAt: 0, resettingUntil: 0,
+    statusText: '待機',
+    lastCatalogSig: '',
+    pickedBranches: new Set(),
+    branchLevels: new Map(),
+    lastRunFp: '',
+    lastJobKey: '',
+    prevOwnedSum: 0,
+    prevOwnedKeys: '',
+    lastResetAt: 0,
+    resettingUntil: 0,
     pending: null,
   };
 
   const getRerollLeftInRun = (winText = '', w = getWorld()) => {
+    if (typeof w?.rerolls === 'number' && Number.isFinite(w.rerolls)) return Math.max(0, w.rerolls);
     const m = winText.match(/重抽\s*[（(]\s*剩\s*(\d+)\s*[）)]/);
     if (m) return Number(m[1]);
-    if (typeof w?.rerolls === 'number') return w.rerolls;
     return Math.max(0, (Number(pickStore.maxRerollPerRound) || 2) - pickRuntime.rerollsUsedInRun);
   };
 
-  const syncCountsFromWin = (win) => {
+  const syncCountsFromWin = (win, w = getWorld()) => {
+    if (typeof w?.bans === 'number' && Number.isFinite(w.bans)) {
+      pickRuntime.banLeftInRun = Math.max(0, w.bans);
+      return;
+    }
     if (!win) return;
     const text = win.innerText || '';
     const mB = text.match(/移除一張\s*[（(]\s*剩\s*(\d+)\s*[）)]/);
@@ -344,6 +489,17 @@
 
   const isBanArmed = (win) => /取消移除/.test(win?.innerText || '');
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function getRowCards(win) {
+    const row = win?.querySelector('.ic-row') || win;
+    if (!row) return [];
+    return [...row.children]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 60 && r.height > 80;
+      })
+      .slice(0, 3);
+  }
 
   function clearPreviewHighlight() {
     document.querySelectorAll('.ms-card-preview-hl').forEach((el) => el.classList.remove('ms-card-preview-hl'));
@@ -356,19 +512,29 @@
   }
 
   function clearRunCache(w) {
-    pickRuntime.pickedBranches.clear(); pickRuntime.branchLevels.clear();
-    pickRuntime.lastSig = ''; pickRuntime.rerollsUsedInRun = 0; pickRuntime.rerollsUsedInSig = 0; pickRuntime.lastCatalogSig = '';
-    pickRuntime.banLeftInRun = Number(pickStore.maxBanPerRun) || 2;
+    pickRuntime.seq++;
+    pickRuntime.pickedBranches.clear();
+    pickRuntime.branchLevels.clear();
+    pickRuntime.lastSig = '';
+    pickRuntime.rerollsUsedInRun = 0;
+    pickRuntime.rerollsUsedInSig = 0;
+    pickRuntime.lastCatalogSig = '';
+    pickRuntime.banLeftInRun = typeof w?.bans === 'number' ? Math.max(0, w.bans) : Number(pickStore.maxBanPerRun) || 2;
     pickRuntime.banUsedInSig = 0;
     pickRuntime.executingAction = false;
-    pickRuntime.executingSince = 0;
     pickRuntime.resettingUntil = Date.now() + 900;
     clearPending(true);
     const nodes = w?.talentTree?.nodes;
     if (nodes && typeof nodes === 'object') {
       for (const node of Object.values(nodes)) {
         if (!node || typeof node !== 'object') continue;
-        node.lv = 0; node.level = 0; node.rank = 0; node.active = false; node.unlocked = false; node.owned = false; node.picked = false;
+        node.lv = 0;
+        node.level = 0;
+        node.rank = 0;
+        node.active = false;
+        node.unlocked = false;
+        node.owned = false;
+        node.picked = false;
       }
     }
   }
@@ -390,27 +556,48 @@
   }
 
   function getLearnedSkillsList() {
-    const w = getWorld(), { sum } = getOwnedSnap(w), kills = Number(w?.kills ?? w?.killCount ?? 0);
+    const w = getWorld();
+    const { sum } = getOwnedSnap(w);
+    const kills = Number(w?.kills ?? w?.killCount ?? 0);
     if (sum === 0 && kills <= 1 && Date.now() < pickRuntime.resettingUntil) return [];
     syncBranchesFromWorld(w);
-    const out = [], jobKey = getJobKey(), slots = getMainSlots(), maxMap = new Map(slots.map((s) => [s.name, getSavedMaxLv(jobKey, s.name) ?? s.maxLv]));
+    const out = [];
+    const jobKey = getJobKey();
+    const slots = getMainSlots();
+    const maxMap = new Map(slots.map((s) => [s.name, getSavedMaxLv(jobKey, s.name) ?? s.maxLv]));
     if (w?.data?.skills && w?.owned) {
       for (const [id, lv] of Object.entries(w.owned)) {
-        const numLv = Number(lv) || 0, name = String(w.data.skills[id]?.name || '').trim();
-        if (numLv > 0 && name && !isGibberishName(name)) out.push({ name, kind: '主技', lv: numLv, maxLv: maxMap.get(name) ?? null });
+        const numLv = Number(lv) || 0;
+        const name = String(w.data.skills[id]?.name || '').trim();
+        if (numLv > 0 && name && !isGibberishName(name)) {
+          out.push({ name, kind: '主技', lv: numLv, maxLv: maxMap.get(name) ?? null });
+        }
       }
     }
     if (w?.talentTree?.names && w?.runTalents) {
       for (const [id, lv] of Object.entries(w.runTalents)) {
-        const numLv = Number(lv) || 0, name = String(w.talentTree.names[id] || '').trim();
-        if (numLv > 0 && name && !isGibberishName(name)) out.push({ name, kind: '天賦', lv: numLv, maxLv: null });
+        const numLv = Number(lv) || 0;
+        const name = String(w.talentTree.names[id] || '').trim();
+        if (numLv > 0 && name && !isGibberishName(name)) {
+          out.push({ name, kind: '天賦', lv: numLv, maxLv: null });
+        }
       }
     }
     const seen = new Set(out.map((x) => `${x.kind}:${x.name}`));
-    for (const [name, lv] of pickRuntime.branchLevels.entries()) if (!seen.has(`分支:${name}`)) { seen.add(`分支:${name}`); out.push({ name, kind: '分支', lv: Number(lv) || 1, maxLv: maxMap.get(name) ?? null }); }
-    for (const name of pickRuntime.pickedBranches) if (!seen.has(`分支:${name}`)) { seen.add(`分支:${name}`); out.push({ name, kind: '分支', lv: 1, maxLv: maxMap.get(name) ?? null }); }
-    const order = { '主技': 0, '分支': 1, '天賦': 2 };
-    return out.sort((a, b) => ((order[a.kind] ?? 9) - (order[b.kind] ?? 9)) || (b.lv - a.lv));
+    for (const [name, lv] of pickRuntime.branchLevels.entries()) {
+      if (!seen.has(`分支:${name}`)) {
+        seen.add(`分支:${name}`);
+        out.push({ name, kind: '分支', lv: Number(lv) || 1, maxLv: maxMap.get(name) ?? null });
+      }
+    }
+    for (const name of pickRuntime.pickedBranches) {
+      if (!seen.has(`分支:${name}`)) {
+        seen.add(`分支:${name}`);
+        out.push({ name, kind: '分支', lv: 1, maxLv: maxMap.get(name) ?? null });
+      }
+    }
+    const order = { 主技: 0, 分支: 1, 天賦: 2 };
+    return out.sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9) || b.lv - a.lv);
   }
 
   function isBranchCardText(text = '') {
@@ -422,58 +609,63 @@
     return /啟用\s*Lv\.?\s*\d+/i.test(text) || (!text.includes('→') && !text.includes('已啟用') && !text.includes('升級'));
   }
 
+  const KEY_MAP = { 1: ['1', 'Digit1', 49], 2: ['2', 'Digit2', 50], 3: ['3', 'Digit3', 51] };
+
   async function executeDecision(action) {
+    const startSeq = pickRuntime.seq;
     const now = Date.now();
     clearPending(true);
 
     if (action.type === 'ban') {
       pickRuntime.executingAction = true;
-      pickRuntime.executingSince = now;
       pickRuntime.banUsedInSig++;
       pickRuntime.lastActionAt = now;
-      try {
-        const win = document.querySelector('.ic-win');
-        const beforeSig = action.beforeSig || '';
+      const win = document.querySelector('.ic-win');
+      const beforeSig = action.beforeSig || '';
 
-        if (win && !isBanArmed(win)) {
-          const gameBan = action.btn || [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
-          if (gameBan && !gameBan.disabled) gameBan.click();
-          else sendKey('x', 'KeyX', 88);
-          await wait(240);
-        }
-
-        const targetEl = action.chosen?.el;
-        if (targetEl) fireFullClick(targetEl);
-        await wait(280);
-
-        const winAfterClick = document.querySelector('.ic-win');
-        if (winAfterClick && isBanArmed(winAfterClick)) {
-          const keyMap = { 1: ['1', 'Digit1', 49], 2: ['2', 'Digit2', 50], 3: ['3', 'Digit3', 51] };
-          const [k, c, kc] = keyMap[action.chosen?.slot] || keyMap[1];
-          sendKey(k, c, kc);
-          await wait(280);
-        }
-
-        const winEnd = document.querySelector('.ic-win');
-        syncCountsFromWin(winEnd);
-        const row = winEnd?.querySelector('.ic-row') || winEnd;
-        const afterCards = row ? [...row.children].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 60 && r.height > 80; }).slice(0, 3) : [];
-        const afterSig = afterCards.map((el, i) => `${i + 1}:${extractCardTitle((el.innerText || '').trim())}`).join('|');
-        const changed = !winEnd || !isBanArmed(winEnd) || (afterSig && afterSig !== beforeSig);
-
-        if (changed) {
-          if (!winEnd || !/移除一張\s*[（(]\s*剩\s*\d+\s*[）)]/.test(winEnd.innerText || '')) {
-            pickRuntime.banLeftInRun = Math.max(0, pickRuntime.banLeftInRun - 1);
-          }
-          pickRuntime.statusText = `移除卡 [${action.chosen?.title || `鍵${action.chosen?.slot}`}] (剩${pickRuntime.banLeftInRun})`;
-        } else {
-          pickRuntime.statusText = `移除未生效，請手動點卡或退出移除`;
-        }
-      } finally {
-        pickRuntime.executingAction = false;
-        pickRuntime.executingSince = 0;
-        renderPickStatus();
+      if (win && !isBanArmed(win)) {
+        const gameBan = action.btn || [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
+        if (gameBan && !gameBan.disabled) gameBan.click();
+        else sendKey('x', 'KeyX', 88);
+        await wait(240);
       }
+      if (startSeq !== pickRuntime.seq || pickRuntime.lastSig !== action.sig) {
+        pickRuntime.executingAction = false;
+        return;
+      }
+
+      const targetEl = action.chosen?.el;
+      if (targetEl && document.contains(targetEl)) fireFullClick(targetEl);
+      await wait(280);
+      if (startSeq !== pickRuntime.seq || pickRuntime.lastSig !== action.sig) {
+        pickRuntime.executingAction = false;
+        return;
+      }
+
+      const winAfterClick = document.querySelector('.ic-win');
+      if (winAfterClick && isBanArmed(winAfterClick)) {
+        const [k, c, kc] = KEY_MAP[action.chosen?.slot] || KEY_MAP[1];
+        sendKey(k, c, kc);
+        await wait(280);
+      }
+
+      const winEnd = document.querySelector('.ic-win');
+      const w = getWorld();
+      syncCountsFromWin(winEnd, w);
+      const afterCards = getRowCards(winEnd);
+      const afterSig = afterCards.map((el, i) => `${i + 1}:${extractCardTitle((el.innerText || '').trim())}`).join('|');
+      const changed = !winEnd || !isBanArmed(winEnd) || (afterSig && afterSig !== beforeSig);
+
+      if (changed) {
+        if (typeof w?.bans !== 'number' && (!winEnd || !/移除一張\s*[（(]\s*剩\s*\d+\s*[）)]/.test(winEnd.innerText || ''))) {
+          pickRuntime.banLeftInRun = Math.max(0, pickRuntime.banLeftInRun - 1);
+        }
+        pickRuntime.statusText = `移除卡 [${action.chosen?.title || `鍵${action.chosen?.slot}`}] (剩${pickRuntime.banLeftInRun})`;
+      } else {
+        pickRuntime.statusText = '移除未生效，請手動點卡或退出移除';
+      }
+      pickRuntime.executingAction = false;
+      renderPickStatus();
       return;
     }
 
@@ -482,7 +674,8 @@
       pickRuntime.rerollsUsedInSig++;
       pickRuntime.lastActionAt = now;
       pickRuntime.statusText = `R重抽 (${pickRuntime.rerollsUsedInSig})`;
-      if (action.btn && !action.btn.disabled) action.btn.click(); else sendKey('r', 'KeyR', 82);
+      if (action.btn && !action.btn.disabled) action.btn.click();
+      else sendKey('r', 'KeyR', 82);
       renderPickStatus();
       return;
     }
@@ -494,8 +687,7 @@
     }
     pickRuntime.lastActionAt = now;
     pickRuntime.statusText = `${reason} -> 鍵${chosen.slot}`;
-    const keyMap = { 1: ['1', 'Digit1', 49], 2: ['2', 'Digit2', 50], 3: ['3', 'Digit3', 51] };
-    const [k, c, kc] = keyMap[chosen.slot] || keyMap[1];
+    const [k, c, kc] = KEY_MAP[chosen.slot] || KEY_MAP[1];
     sendKey(k, c, kc);
     renderPickStatus();
   }
@@ -506,21 +698,17 @@
     const textEl = previewBar.querySelector('#ms-preview-text');
     const pauseBtn = previewBar.querySelector('#ms-preview-pause');
     const sec = Math.max(0, p.remainingMs / 1000).toFixed(1);
-    const label = p.type === 'reroll'
-      ? `將執行 R 重抽`
-      : p.type === 'ban'
-        ? `將移除 [鍵${p.chosen.slot}] ${p.chosen.title || ''}`
-        : `將選 [鍵${p.chosen.slot}] ${p.chosen.title || ''}`;
+    const label =
+      p.type === 'reroll'
+        ? '將執行 R 重抽'
+        : p.type === 'ban'
+          ? `將移除 [鍵${p.chosen.slot}] ${p.chosen.title || ''}`
+          : `將選 [鍵${p.chosen.slot}] ${p.chosen.title || ''}`;
     textEl.textContent = `${label}（${p.reason}） ${p.paused ? '⏸ 已暫停' : `倒數 ${sec}s`}`;
     pauseBtn.textContent = p.paused ? '繼續' : '暫停';
   }
 
   function decideAndPick() {
-    const now = Date.now();
-    if (pickRuntime.executingAction && now - pickRuntime.executingSince > 3500) {
-      pickRuntime.executingAction = false;
-      pickRuntime.executingSince = 0;
-    }
     if (!pickStore.enabled) {
       clearPending(true);
       return;
@@ -531,12 +719,13 @@
       clearPending(true);
       return;
     }
-    syncCountsFromWin(win);
+    const w = getWorld();
+    syncCountsFromWin(win, w);
     const rect = win.getBoundingClientRect();
     if (rect.width < 40 || rect.height < 40) return;
 
-    const row = win.querySelector('.ic-row') || win;
-    const items = [...row.children].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 60 && r.height > 80; }).slice(0, 3);
+    const now = Date.now();
+    const items = getRowCards(win);
     if (!items.length) return;
 
     const winText = (win.innerText || '').trim();
@@ -575,16 +764,19 @@
 
     if (now - pickRuntime.lastActionAt < 350) return;
 
-    const w = getWorld(), jobKey = getJobKey(), ownedByName = getOwnedSkillMap(w);
+    const jobKey = getJobKey();
+    const ownedByName = getOwnedSkillMap(w);
     const custom4 = getMainSlots().map((s) => ({ ...s, maxLv: getSavedMaxLv(jobKey, s.name) ?? s.maxLv }));
-    const openingName = getOpeningSkill(), effective = [...custom4];
+    const openingName = getOpeningSkill();
+    const effective = [...custom4];
     if (openingName) {
       const idx = effective.findIndex((x) => x.name === openingName);
       if (idx > 0) {
         const target = effective[idx];
-        const learned = target.kind === 'branch'
-          ? (pickRuntime.pickedBranches.has(target.name) || (pickRuntime.branchLevels.get(target.name) || 0) > 0)
-          : (ownedByName.get(target.name) || 0) > 0;
+        const learned =
+          target.kind === 'branch'
+            ? pickRuntime.pickedBranches.has(target.name) || (pickRuntime.branchLevels.get(target.name) || 0) > 0
+            : (ownedByName.get(target.name) || 0) > 0;
         if (!learned) {
           const [p] = effective.splice(idx, 1);
           effective.unshift(p);
@@ -592,17 +784,30 @@
       }
     }
 
-    let chosen = null, reason = '';
+    let chosen = null;
+    let reason = '';
     if (isBuffBox && pickStore.buffPreferDropRate) {
       const drop = cards.filter((c) => /掉寶率|尋寶|掉落/.test(c.text));
-      if (drop.length) { chosen = drop.sort((a, b) => b.rarity - a.rarity)[0]; reason = 'BUFF掉寶率'; }
+      if (drop.length) {
+        chosen = drop.sort((a, b) => b.rarity - a.rarity)[0];
+        reason = 'BUFF掉寶率';
+      }
     }
 
     if (!chosen && effective[0] && effective[0].kind !== 'branch') {
       const first = effective[0];
       const ownedLv = ownedByName.get(first.name) || 0;
-      const hit = cards.find((c) => !c.isBranch && c.rarity >= 3 && (c.title === first.name || c.text.includes(first.name)) && Math.max(ownedLv, c.isUpgrade ? c.lv : 0) < first.maxLv);
-      if (hit) { chosen = hit; reason = `1.紫+首技 ${first.name}`; }
+      const hit = cards.find(
+        (c) =>
+          !c.isBranch &&
+          c.rarity >= 3 &&
+          (c.title === first.name || c.text.includes(first.name)) &&
+          Math.max(ownedLv, c.isUpgrade ? c.lv : 0) < first.maxLv
+      );
+      if (hit) {
+        chosen = hit;
+        reason = `1.紫+首技 ${first.name}`;
+      }
     }
 
     if (!chosen) {
@@ -611,18 +816,31 @@
           const curBrLv = Number(pickRuntime.branchLevels.get(s.name) || (pickRuntime.pickedBranches.has(s.name) ? 1 : 0));
           if (curBrLv > 0) continue;
           const hit = cards.find((c) => c.isBranch && (c.title === s.name || c.text.includes(s.name)));
-          if (hit) { chosen = hit; reason = `2.未學核心分支 ${s.name}`; break; }
+          if (hit) {
+            chosen = hit;
+            reason = `2.未學核心分支 ${s.name}`;
+            break;
+          }
         } else {
           if ((ownedByName.get(s.name) || 0) > 0) continue;
           const hit = cards.find((c) => !c.isBranch && !c.isUpgrade && (c.title === s.name || c.text.includes(s.name)));
-          if (hit) { chosen = hit; reason = `2.未學核心主技 ${s.name}`; break; }
+          if (hit) {
+            chosen = hit;
+            reason = `2.未學核心主技 ${s.name}`;
+            break;
+          }
         }
       }
     }
 
     if (!chosen) {
-      const unBranch = cards.filter((c) => c.isUnlearnedBranch && !pickRuntime.pickedBranches.has(c.title)).sort((a, b) => b.rarity - a.rarity)[0];
-      if (unBranch) { chosen = unBranch; reason = `3.未學分支 ${unBranch.title}`; }
+      const unBranch = cards
+        .filter((c) => c.isUnlearnedBranch && !pickRuntime.pickedBranches.has(c.title))
+        .sort((a, b) => b.rarity - a.rarity)[0];
+      if (unBranch) {
+        chosen = unBranch;
+        reason = `3.未學分支 ${unBranch.title}`;
+      }
     }
 
     if (!chosen) {
@@ -632,12 +850,20 @@
           const hit = cards.find((c) => c.isBranch && (c.title === s.name || c.text.includes(s.name)));
           if (!hit) continue;
           const effLv = Math.max(curBrLv, hit.isUpgrade ? hit.lv : 0);
-          if (effLv < s.maxLv) { chosen = hit; reason = `4.核心分支升級 ${s.name}`; break; }
+          if (effLv < s.maxLv) {
+            chosen = hit;
+            reason = `4.核心分支升級 ${s.name}`;
+            break;
+          }
         } else {
           const ownedLv = ownedByName.get(s.name) || 0;
           if (ownedLv >= s.maxLv) continue;
           const hit = cards.find((c) => !c.isBranch && (c.title === s.name || c.text.includes(s.name)));
-          if (hit) { chosen = hit; reason = `4.核心主技升級 ${s.name}`; break; }
+          if (hit) {
+            chosen = hit;
+            reason = `4.核心主技升級 ${s.name}`;
+            break;
+          }
         }
       }
     }
@@ -652,7 +878,7 @@
       const banCandidate = [...cards].sort((a, b) => {
         const aCore = coreNames.has(a.title) ? 1 : 0;
         const bCore = coreNames.has(b.title) ? 1 : 0;
-        return (aCore - bCore) || (a.rarity - b.rarity) || (a.slot - b.slot);
+        return aCore - bCore || a.rarity - b.rarity || a.slot - b.slot;
       })[0];
       if (banCandidate) {
         const beforeSig = cards.map((c) => `${c.slot}:${c.title}`).join('|');
@@ -666,18 +892,23 @@
 
     if (!action && !chosen) {
       const b = cards.filter((c) => c.isBranch).sort((a, b) => b.rarity - a.rarity)[0];
-      if (b) { chosen = b; reason = `6.已學分支 ${b.title}`; }
+      if (b) {
+        chosen = b;
+        reason = `6.已學分支 ${b.title}`;
+      }
     }
 
     if (!action && !chosen) {
-      chosen = [...cards].sort((a, b) => (b.rarity - a.rarity) || (a.slot - b.slot))[0];
+      chosen = [...cards].sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
       reason = '最高品階';
     }
     if (!action) action = { sig, type: 'pick', chosen, reason };
 
     if (pickStore.previewPick) {
       clearPreviewHighlight();
-      if ((action.type === 'pick' || action.type === 'ban') && action.chosen?.el) action.chosen.el.classList.add('ms-card-preview-hl');
+      if ((action.type === 'pick' || action.type === 'ban') && action.chosen?.el) {
+        action.chosen.el.classList.add('ms-card-preview-hl');
+      }
       pickRuntime.pending = {
         ...action,
         executeAt: now + 3000,
@@ -695,35 +926,17 @@
   }
 
   const distToSegment = (px, py, x1, y1, x2, y2) => {
-    const vx = x2 - x1, vy = y2 - y1, len2 = vx * vx + vy * vy;
-    if (len2 < 1e-6) return { dist: Math.hypot(px - x1, py - y1), cx: x1, cy: y1, t: 0 };
+    const vx = x2 - x1;
+    const vy = y2 - y1;
+    const len2 = vx * vx + vy * vy;
+    if (len2 < 1e-6) return { dist: Math.hypot(px - x1, py - y1), cx: x1, cy: y1 };
     const t = Math.max(0, Math.min(1, ((px - x1) * vx + (py - y1) * vy) / len2));
-    return { dist: Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy)), cx: x1 + t * vx, cy: y1 + t * vy, t };
+    return { dist: Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy)), cx: x1 + t * vx, cy: y1 + t * vy };
   };
 
-  function getShotVel(s) {
-    let vx = Number(s.vx ?? s.velX ?? s.dx ?? 0);
-    let vy = Number(s.vy ?? s.velY ?? s.dy ?? 0);
-    if ((!vx && !vy) && typeof s.angle === 'number' && typeof s.speed === 'number') {
-      vx = Math.cos(s.angle) * s.speed;
-      vy = Math.sin(s.angle) * s.speed;
-    }
-    return { vx: Number.isFinite(vx) ? vx : 0, vy: Number.isFinite(vy) ? vy : 0 };
-  }
-
-  function isShotExpired(s, nowSec) {
-    if (!s || s.dead || s.done || s.hit || s.expired || s.fromPlayer || s.isPlayer || s.friendly) return true;
-    if (typeof s.until === 'number') {
-      const u = s.until > 1e11 ? s.until / 1000 : s.until;
-      if (u < 1e8 && u < nowSec) return true;
-    }
-    return false;
-  }
-
-  function clampArena(w, x, y, pad = 40) {
-    const half = Number(w?.arenaHalf);
-    if (!Number.isFinite(half) || half <= 0) return { x, y };
-    const limit = Math.max(60, half - pad);
+  function clampToArena(x, y, arenaHalf, pad = 24) {
+    if (typeof arenaHalf !== 'number' || !Number.isFinite(arenaHalf) || arenaHalf <= pad) return { x, y };
+    const limit = arenaHalf - pad;
     return {
       x: Math.max(-limit, Math.min(limit, x)),
       y: Math.max(-limit, Math.min(limit, y)),
@@ -731,15 +944,21 @@
   }
 
   function dodgeHazards(w = getWorld()) {
-    if (!pickStore.dodgeEnabled) { pickRuntime.dodgeStatus = '關閉'; return; }
-    if (!isInStage(w) || document.querySelector('.ic-win')) { pickRuntime.dodgeStatus = '暫停'; return; }
+    if (!pickStore.dodgeEnabled) {
+      pickRuntime.dodgeStatus = '關閉';
+      return;
+    }
+    if (!isInStage(w) || document.querySelector('.ic-win')) {
+      pickRuntime.dodgeStatus = '暫停';
+      return;
+    }
     const p = w.player;
-    const margin = Math.max(0, Number(pickStore.dodgeMargin) || 56);
-    const baseStep = Math.max(36, Number(pickStore.dodgeStep) || 68);
-    const maxStep = Math.max(baseStep, Number(pickStore.dodgeMaxStep) || 140);
+    const margin = Math.max(0, Number(pickStore.dodgeMargin) || 48);
+    const baseStep = Math.max(36, Number(pickStore.dodgeStep) || 64);
+    const maxStep = Math.max(baseStep, Number(pickStore.dodgeMaxStep) || 130);
     const nowSec = performance.now() / 1000;
-
-    const threats = [];
+    const threatsList = [];
+    let maxPen = 0;
 
     if (Array.isArray(w.warns)) {
       for (const h of w.warns) {
@@ -748,100 +967,103 @@
         const ry = (Number(h.ry ?? h.r ?? rx) || rx) + margin;
         if (typeof h.x2 === 'number' && typeof h.y2 === 'number' && typeof h.x === 'number' && typeof h.y === 'number') {
           const seg = distToSegment(p.x, p.y, h.x, h.y, h.x2, h.y2);
-          if (seg.dist < rx * 1.2) {
-            const pen = rx * 1.2 - seg.dist;
-            const dx = p.x - seg.cx, dy = p.y - seg.cy, d = Math.hypot(dx, dy) || 1;
-            threats.push({ score: 120 + pen * 2, pen, vx: (dx / d) * 3.4, vy: (dy / d) * 3.4 });
+          if (seg.dist < rx * 1.15) {
+            const pen = rx * 1.15 - seg.dist;
+            maxPen = Math.max(maxPen, pen);
+            threatsList.push({ x: seg.cx, y: seg.cy, weight: 3.2 * (1 + pen / Math.max(1, rx)) });
           }
         } else if (typeof h.x === 'number' && typeof h.y === 'number') {
-          const dx = p.x - h.x, dy = p.y - h.y;
+          const dx = p.x - h.x;
+          const dy = p.y - h.y;
           const norm = Math.hypot(dx / Math.max(1, rx), dy / Math.max(1, ry));
-          if (norm < 1.25) {
-            const pen = (1.25 - norm) * Math.max(rx, ry);
-            const d = Math.hypot(dx, dy) || 1;
-            threats.push({ score: 110 + pen * 2, pen, vx: (dx / d) * 3.5, vy: (dy / d) * 3.5 });
+          if (norm < 1.2) {
+            const pen = (1.2 - norm) * Math.max(rx, ry);
+            maxPen = Math.max(maxPen, pen);
+            threatsList.push({ x: h.x, y: h.y, weight: 3.5 * (1.25 - norm) });
           }
         }
       }
     }
 
-    const pools = [w.mobShots, w.enemyShots, w.bullets, w.projectiles, w.hazards].filter(Array.isArray);
+    const pools = [w.mobShots, w.enemyShots, w.bullets, w.projectiles, w.hazards, w.zones, w.impacts].filter(Array.isArray);
     for (const pool of pools) {
       for (const s of pool) {
-        if (isShotExpired(s, nowSec)) continue;
+        if (!s || s.dead || s.done || s.hit || s.fromPlayer || s.isPlayer || s.friendly) continue;
         if (typeof s.x !== 'number' || typeof s.y !== 'number') continue;
-        const { vx, vy } = getShotVel(s);
-        const speed = Math.hypot(vx, vy);
-        const rpx = p.x - s.x, rpy = p.y - s.y;
-        const dist = Math.hypot(rpx, rpy);
-        const safeR = Math.max(92, Number(s.r ?? s.radius ?? 0) || 0) + margin;
+        if (typeof s.until === 'number' && s.until < 1e6 && s.until < nowSec) continue;
+        const vx = Number(s.vx) || 0;
+        const vy = Number(s.vy) || 0;
+        const safeR = Math.max(85, Number(s.r ?? s.radius ?? 0) || 0) + margin;
+        const dist = Math.hypot(s.x - p.x, s.y - p.y);
+        let hitThreat = dist < safeR;
+        let focusX = s.x;
+        let focusY = s.y;
+        let minFutureDist = dist;
 
-        let corridorDist = dist;
-        let ttc = 99;
-        let approaching = false;
-
-        if (speed > 1) {
-          const ux = vx / speed, uy = vy / speed;
-          const proj = rpx * ux + rpy * uy;
-          if (proj > -safeR * 0.4) {
-            const perp = Math.abs(rpx * uy - rpy * ux);
-            corridorDist = proj < 0 ? dist : perp;
-            ttc = Math.max(0, (proj - safeR * 0.5) / speed);
-            approaching = proj > 0 && ttc < 1.35;
+        // 多步預測（0.25s / 0.55s / 0.85s）
+        for (const dt of [0.25, 0.55, 0.85]) {
+          const fx = s.x + vx * dt;
+          const fy = s.y + vy * dt;
+          const fd = Math.hypot(fx - p.x, fy - p.y);
+          if (fd < safeR * 1.08 || (fd < dist && dist < 520)) {
+            hitThreat = true;
+            if (fd < minFutureDist) {
+              minFutureDist = fd;
+              focusX = fx;
+              focusY = fy;
+            }
           }
         }
-
-        const horizon = Math.max(420, speed * 1.15);
-        const inThreat = dist < safeR || (approaching && corridorDist < safeR * 1.35 && dist < horizon);
-        if (!inThreat) continue;
-
-        const pen = Math.max(36, safeR - Math.min(dist, corridorDist));
-        const perpX = speed > 1 ? -vy / speed : 0;
-        const perpY = speed > 1 ? vx / speed : 0;
-        const side = (rpx * perpX + rpy * perpY) >= 0 ? 1 : -1;
-
-        const awayLen = dist || 1;
-        const awayX = rpx / awayLen, awayY = rpy / awayLen;
-
-        const dirX = awayX * 1.45 + perpX * side * 2.55;
-        const dirY = awayY * 1.45 + perpY * side * 2.55;
-        const urg = (approaching ? 260 : 90) + Math.max(0, (1.4 - Math.min(1.4, ttc)) * 180) + pen * 1.8;
-        threats.push({ score: urg, pen, vx: dirX, vy: dirY });
+        if (hitThreat) {
+          const pen = Math.max(32, safeR - minFutureDist) * 0.8;
+          maxPen = Math.max(maxPen, pen);
+          threatsList.push({ x: focusX, y: focusY, weight: 2.8 + Math.min(2.5, safeR / Math.max(40, minFutureDist)) });
+        }
       }
     }
 
-    if (!threats.length) { pickRuntime.dodgeStatus = '安全'; return; }
-
-    threats.sort((a, b) => b.score - a.score);
-    const top = threats.slice(0, 3);
-    let pushX = 0, pushY = 0, maxPen = 0, weightSum = 0;
-    for (let i = 0; i < top.length; i++) {
-      const wgt = i === 0 ? 1 : 0.45 / i;
-      pushX += top[i].vx * wgt;
-      pushY += top[i].vy * wgt;
-      weightSum += wgt;
-      if (top[i].pen > maxPen) maxPen = top[i].pen;
+    if (!threatsList.length) {
+      pickRuntime.dodgeStatus = '安全';
+      return;
     }
-
     const now = Date.now();
-    const minGap = pickStore.dodgeMode === 'key' ? 95 : 55;
-    if (now - pickRuntime.lastDodgeAt < minGap) return;
+    if (now - pickRuntime.lastDodgeAt < 80) return;
     pickRuntime.lastDodgeAt = now;
 
-    const len = Math.hypot(pushX, pushY) || 1;
-    const nx = pushX / len, ny = pushY / len;
-    const step = Math.min(maxStep, Math.max(baseStep, baseStep + maxPen * 0.78));
+    const step = Math.min(maxStep, Math.max(baseStep, baseStep + maxPen * 0.7));
+    const arenaHalf = typeof w.arenaHalf === 'number' ? w.arenaHalf : null;
 
+    // 16 方向候選點評分：最大化遠離威脅加權距離，同時懲罰邊界貼牆
+    let bestDir = { x: 0, y: 0, score: -Infinity };
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      const clamped = clampToArena(p.x + dx * step, p.y + dy * step, arenaHalf, 28);
+      let score = 0;
+      for (const th of threatsList) {
+        const d = Math.hypot(clamped.x - th.x, clamped.y - th.y);
+        score += Math.min(d, 420) * th.weight;
+      }
+      if (arenaHalf) {
+        const edgeDist = arenaHalf - Math.max(Math.abs(clamped.x), Math.abs(clamped.y));
+        if (edgeDist < 48) score -= (48 - edgeDist) * 18;
+      }
+      if (score > bestDir.score) bestDir = { x: dx, y: dy, score };
+    }
+
+    const nx = bestDir.x;
+    const ny = bestDir.y;
     if (pickStore.dodgeMode === 'key') {
-      if (now - pickRuntime.lastKeyAt < 95) return;
+      if (now - pickRuntime.lastKeyAt < 130) return;
       pickRuntime.lastKeyAt = now;
-      pulseMoveKeys(nx, ny, step > 90 ? 190 : 125);
-      pickRuntime.dodgeStatus = `閃避(${threats.length}/${weightSum.toFixed(1)}) 鍵位 ${Math.round(step)}`;
+      pulseMoveKeys(nx, ny, step > 85 ? 250 : 170);
+      pickRuntime.dodgeStatus = `閃避(${threatsList.length}) 鍵位 ${Math.round(step)}`;
     } else {
-      const clamped = clampArena(w, p.x + nx * step, p.y + ny * step);
-      p.x = clamped.x;
-      p.y = clamped.y;
-      pickRuntime.dodgeStatus = `閃避(${threats.length}) 位移 ${Math.round(step)}`;
+      const nextPos = clampToArena(p.x + nx * step, p.y + ny * step, arenaHalf, 24);
+      p.x = nextPos.x;
+      p.y = nextPos.y;
+      pickRuntime.dodgeStatus = `閃避(${threatsList.length}) 位移 ${Math.round(step)}`;
     }
   }
 
@@ -871,11 +1093,19 @@
   `;
   document.head.appendChild(style);
 
-  let stagePullActive = false, learnedOpen = localStorage.getItem(LEARNED_OPEN_KEY) === '1';
-  const wrap = document.createElement('div'); wrap.id = 'ms-tun-wrap';
-  const btn = document.createElement('button'); btn.id = 'ms-pull-btn'; btn.type = 'button';
-  const hpBadge = document.createElement('span'); hpBadge.id = 'ms-hp-badge'; hpBadge.textContent = 'HP --%';
-  const learnedToggle = document.createElement('button'); learnedToggle.id = 'ms-learned-toggle'; learnedToggle.type = 'button';
+  let stagePullActive = false;
+  let learnedOpen = localStorage.getItem(LEARNED_OPEN_KEY) === '1';
+  const wrap = document.createElement('div');
+  wrap.id = 'ms-tun-wrap';
+  const btn = document.createElement('button');
+  btn.id = 'ms-pull-btn';
+  btn.type = 'button';
+  const hpBadge = document.createElement('span');
+  hpBadge.id = 'ms-hp-badge';
+  hpBadge.textContent = 'HP --%';
+  const learnedToggle = document.createElement('button');
+  learnedToggle.id = 'ms-learned-toggle';
+  learnedToggle.type = 'button';
   wrap.append(btn, hpBadge, learnedToggle);
 
   const previewBar = document.createElement('div');
@@ -909,13 +1139,15 @@
     }
   });
 
-  const learnedPanel = document.createElement('div'); learnedPanel.id = 'ms-learned-panel';
+  const learnedPanel = document.createElement('div');
+  learnedPanel.id = 'ms-learned-panel';
   learnedPanel.style.display = learnedOpen ? 'flex' : 'none';
   learnedPanel.innerHTML = `<div class="ms-panel-title"><span>已學習技能</span><span id="ms-learned-count">0</span></div><div id="ms-learned-list" style="display:flex;flex-direction:column;gap:4px;"></div>`;
 
-  const panel = document.createElement('div'); panel.id = 'ms-pick-panel';
+  const panel = document.createElement('div');
+  panel.id = 'ms-pick-panel';
   panel.innerHTML = `
-    <div class="ms-panel-title"><span>${APP_NAME} ${VERSION}</span><span id="ms-pick-job" style="color:#d4b46a;font-size:11px;">未偵測</span></div>
+    <div class="ms-panel-title"><span>${escapeHtml(APP_NAME)} ${escapeHtml(VERSION)}</span><span id="ms-pick-job" style="color:#d4b46a;font-size:11px;">未偵測</span></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-pick-enable"> 啟用自動選技</label><label><input type="checkbox" id="ms-preview-enable"> 預覽選擇(3秒)</label></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-branch-once"> 分支只選1次(降權)</label><label><input type="checkbox" id="ms-buff-drop"> BUFF寶箱優先掉寶率</label></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">短按WASD</option></select></div>
@@ -932,24 +1164,47 @@
   const renderPickStatus = () => {
     const win = document.querySelector('.ic-win');
     const rerollLeft = getRerollLeftInRun(win?.innerText || '', getWorld());
-    const st = panel.querySelector('#ms-pick-status'); if (st) st.textContent = `狀態: ${pickRuntime.statusText}`;
-    const ds = panel.querySelector('#ms-dodge-status'); if (ds) ds.textContent = `閃避: ${pickRuntime.dodgeStatus}`;
-    const bl = panel.querySelector('#ms-ban-left'); if (bl) bl.textContent = String(pickRuntime.banLeftInRun);
-    const rl = panel.querySelector('#ms-reroll-left'); if (rl) rl.textContent = String(rerollLeft);
+    const st = panel.querySelector('#ms-pick-status');
+    if (st) st.textContent = `狀態: ${pickRuntime.statusText}`;
+    const ds = panel.querySelector('#ms-dodge-status');
+    if (ds) ds.textContent = `閃避: ${pickRuntime.dodgeStatus}`;
+    const bl = panel.querySelector('#ms-ban-left');
+    if (bl) bl.textContent = String(pickRuntime.banLeftInRun);
+    const rl = panel.querySelector('#ms-reroll-left');
+    if (rl) rl.textContent = String(rerollLeft);
   };
+
   const syncOpeningSelect = () => {
-    const sel = panel.querySelector('#ms-opening-skill'), slots = getMainSlots(), cur = getOpeningSkill();
-    sel.innerHTML = '<option value="">依排序第 1 個</option>' + slots.map((s) => `<option value="${s.name}" ${s.name === cur ? 'selected' : ''}>[${s.kind === 'branch' ? '分支' : '主技'}] ${s.name}</option>`).join('');
+    const sel = panel.querySelector('#ms-opening-skill');
+    const slots = getMainSlots();
+    const cur = getOpeningSkill();
+    sel.innerHTML =
+      '<option value="">依排序第 1 個</option>' +
+      slots
+        .map(
+          (s) =>
+            `<option value="${escapeHtml(s.name)}" ${s.name === cur ? 'selected' : ''}>[${s.kind === 'branch' ? '分支' : '主技'}] ${escapeHtml(s.name)}</option>`
+        )
+        .join('');
   };
+
   const renderLearnedList = () => {
     const items = getLearnedSkillsList();
     learnedPanel.querySelector('#ms-learned-count').textContent = `${items.length}`;
     learnedPanel.querySelector('#ms-learned-list').innerHTML = items.length
-      ? items.map((it) => `<div class="ms-learned-row"><span><span class="ms-learned-tag">[${it.kind}]</span>${it.name}</span><strong style="color:#9be7a0;">Lv.${it.lv}${it.maxLv ? `/${it.maxLv}` : ''}</strong></div>`).join('')
+      ? items
+          .map(
+            (it) =>
+              `<div class="ms-learned-row"><span><span class="ms-learned-tag">[${escapeHtml(it.kind)}]</span>${escapeHtml(it.name)}</span><strong style="color:#9be7a0;">Lv.${it.lv}${it.maxLv ? `/${it.maxLv}` : ''}</strong></div>`
+          )
+          .join('')
       : '<div style="color:#9a8966;font-size:11px;">尚未偵測到已學習技能</div>';
   };
+
   const populateSkillSelect = (force = false) => {
-    const w = getWorld(), sel = panel.querySelector('#ms-skill-select'), search = panel.querySelector('#ms-skill-search')?.value || '';
+    const w = getWorld();
+    const sel = panel.querySelector('#ms-skill-select');
+    const search = panel.querySelector('#ms-skill-search')?.value || '';
     const sig = `${Object.keys(w?.data?.skills || {}).length}|${getJobKey()}|${pickStore.jobScope}|${pickStore.kindFilter}|${search}`;
     if (!force && sig === pickRuntime.lastCatalogSig) return;
     pickRuntime.lastCatalogSig = sig;
@@ -957,79 +1212,186 @@
     const catalog = getSkillCatalog(search, pickStore.kindFilter, pickStore.jobScope);
     panel.querySelector('#ms-skill-count').textContent = `${catalog.length} 筆`;
     sel.innerHTML = catalog.length
-      ? catalog.map((item) => `<option value="${item.name}" data-kind="${item.kind === 'branch' ? 'branch' : 'main'}">${item.name} [${item.ownedLv > 0 ? `Lv.${item.ownedLv}` : (KIND_TEXT[item.kind] || item.kind)}${item.parentSkill ? `·${item.parentSkill}` : ''}]</option>`).join('')
+      ? catalog
+          .map((item) => {
+            const meta = item.ownedLv > 0 ? `Lv.${item.ownedLv}` : KIND_TEXT[item.kind] || item.kind;
+            const parent = item.parentSkill ? `·${item.parentSkill}` : '';
+            return `<option value="${escapeHtml(item.name)}" data-kind="${item.kind === 'branch' ? 'branch' : 'main'}">${escapeHtml(item.name)} [${escapeHtml(meta)}${escapeHtml(parent)}]</option>`;
+          })
+          .join('')
       : '<option value="">等待進局載入技能表...</option>';
   };
+
   const renderPrioList = () => {
-    const box = panel.querySelector('#ms-prio-list'), jobKey = getJobKey(), list = getMainSlots(), opening = getOpeningSkill();
+    const box = panel.querySelector('#ms-prio-list');
+    const jobKey = getJobKey();
+    const list = getMainSlots(true);
+    const opening = getOpeningSkill();
     box.innerHTML = '';
-    if (!list.length) { box.innerHTML = '<div style="color:#9a8966;">尚未設定核心槽位（主技／分支共 4 個）</div>'; syncOpeningSelect(); return; }
+    if (!list.length) {
+      box.innerHTML = '<div style="color:#9a8966;">尚未設定核心槽位（主技／分支共 4 個）</div>';
+      syncOpeningSelect();
+      return;
+    }
     list.forEach((slot, idx) => {
-      const row = document.createElement('div'); row.className = 'prio-item';
-      const title = document.createElement('span'); title.className = 'prio-name';
+      const row = document.createElement('div');
+      row.className = 'prio-item';
+      const title = document.createElement('span');
+      title.className = 'prio-name';
       const tagClass = slot.kind === 'branch' ? 'ms-tag-branch' : 'ms-tag-main';
       const tagLabel = slot.kind === 'branch' ? '[分支]' : '[主技]';
-      title.innerHTML = `${idx + 1}. <span class="${tagClass}">${tagLabel}</span>${slot.name}${opening === slot.name ? ' [開局]' : ''}`;
-      const lvInput = document.createElement('input'); lvInput.type = 'number'; lvInput.min = '1'; lvInput.max = '99'; lvInput.value = String(slot.maxLv); lvInput.style.width = '44px';
-      const commitLv = () => { slot.maxLv = setSavedMaxLv(jobKey, slot.name, lvInput.value); lvInput.value = String(slot.maxLv); };
-      lvInput.addEventListener('change', commitLv); lvInput.addEventListener('blur', commitLv);
-      const move = (d) => { const cur = getMainSlots(), t = idx + d; if (t < 0 || t >= cur.length) return; [cur[idx], cur[t]] = [cur[t], cur[idx]]; saveAllCfg(); renderPrioList(); };
-      const up = document.createElement('button'); up.type = 'button'; up.textContent = '↑'; up.onclick = () => move(-1);
-      const dn = document.createElement('button'); dn.type = 'button'; dn.textContent = '↓'; dn.onclick = () => move(1);
-      const del = document.createElement('button'); del.type = 'button'; del.textContent = '移除';
+      title.innerHTML = `${idx + 1}. <span class="${tagClass}">${tagLabel}</span>${escapeHtml(slot.name)}${opening === slot.name ? ' [開局]' : ''}`;
+      const lvInput = document.createElement('input');
+      lvInput.type = 'number';
+      lvInput.min = '1';
+      lvInput.max = '99';
+      lvInput.value = String(slot.maxLv);
+      lvInput.style.width = '44px';
+      const commitLv = () => {
+        slot.maxLv = setSavedMaxLv(jobKey, slot.name, lvInput.value);
+        lvInput.value = String(slot.maxLv);
+      };
+      lvInput.addEventListener('change', commitLv);
+      lvInput.addEventListener('blur', commitLv);
+      const move = (d) => {
+        const cur = getMainSlots();
+        const t = idx + d;
+        if (t < 0 || t >= cur.length) return;
+        [cur[idx], cur[t]] = [cur[t], cur[idx]];
+        pickStore.byJob[jobKey] = cur;
+        saveAllCfg();
+        renderPrioList();
+      };
+      const up = document.createElement('button');
+      up.type = 'button';
+      up.textContent = '↑';
+      up.onclick = () => move(-1);
+      const dn = document.createElement('button');
+      dn.type = 'button';
+      dn.textContent = '↓';
+      dn.onclick = () => move(1);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = '移除';
       del.onclick = () => {
-        const cur = getMainSlots(), [rm] = cur.splice(idx, 1);
+        const cur = getMainSlots();
+        const [rm] = cur.splice(idx, 1);
         delete maxLvMap[makeLvKey(jobKey, rm?.name || '')];
         if (rm && getOpeningSkill() === rm.name) setOpeningSkill('');
         pickStore.byJob[jobKey] = cur;
         saveAllCfg();
         renderPrioList();
       };
-      row.append(title, lvInput, up, dn, del); box.appendChild(row);
+      row.append(title, lvInput, up, dn, del);
+      box.appendChild(row);
     });
     syncOpeningSelect();
   };
 
-  let drag = null, suppressClick = false;
+  let drag = null;
+  let suppressClick = false;
   const syncSubPanelsPos = () => {
-    const rect = wrap.getBoundingClientRect(), open = panel.style.display === 'flex';
-    const left = `${Math.max(0, Math.min(window.innerWidth - panel.offsetWidth, rect.left))}px`, top = `${rect.bottom + 6}px`;
-    panel.style.left = left; panel.style.top = top; panel.style.right = 'auto';
+    const rect = wrap.getBoundingClientRect();
+    const open = panel.style.display === 'flex';
+    const left = `${Math.max(0, Math.min(window.innerWidth - panel.offsetWidth, rect.left))}px`;
+    const top = `${rect.bottom + 6}px`;
+    panel.style.left = left;
+    panel.style.top = top;
+    panel.style.right = 'auto';
     if (learnedOpen) {
       const pRect = panel.getBoundingClientRect();
-      learnedPanel.style.left = open ? left : `${Math.max(0, Math.min(window.innerWidth - learnedPanel.offsetWidth, rect.right - learnedPanel.offsetWidth))}px`;
-      learnedPanel.style.top = open ? `${Math.min(pRect.bottom + 6, Math.max(rect.bottom + 6, window.innerHeight - learnedPanel.offsetHeight - 8))}px` : top;
+      learnedPanel.style.left = open
+        ? left
+        : `${Math.max(0, Math.min(window.innerWidth - learnedPanel.offsetWidth, rect.right - learnedPanel.offsetWidth))}px`;
+      learnedPanel.style.top = open
+        ? `${Math.min(pRect.bottom + 6, Math.max(rect.bottom + 6, window.innerHeight - learnedPanel.offsetHeight - 8))}px`
+        : top;
       learnedPanel.style.right = 'auto';
     }
   };
   const applyPos = () => {
-    try { const pos = JSON.parse(localStorage.getItem(POS_KEY) || 'null'); if (pos && typeof pos.left === 'number') { wrap.style.left = `${pos.left}px`; wrap.style.top = `${pos.top}px`; wrap.style.right = 'auto'; } } catch (_) {}
+    try {
+      const pos = JSON.parse(localStorage.getItem(POS_KEY) || 'null');
+      if (pos && typeof pos.left === 'number') {
+        wrap.style.left = `${pos.left}px`;
+        wrap.style.top = `${pos.top}px`;
+        wrap.style.right = 'auto';
+      }
+    } catch (_) {}
     syncSubPanelsPos();
   };
 
-  learnedToggle.addEventListener('click', (e) => { e.stopPropagation(); learnedOpen = !learnedOpen; try { localStorage.setItem(LEARNED_OPEN_KEY, learnedOpen ? '1' : '0'); } catch (_) {} learnedPanel.style.display = learnedOpen ? 'flex' : 'none'; if (learnedOpen) renderLearnedList(); syncSubPanelsPos(); });
-  panel.querySelector('#ms-opening-skill').addEventListener('change', (e) => { setOpeningSkill(e.target.value); renderPrioList(); });
+  learnedToggle.addEventListener('click', (e) => {
+    e.stopPropagation();
+    learnedOpen = !learnedOpen;
+    try {
+      localStorage.setItem(LEARNED_OPEN_KEY, learnedOpen ? '1' : '0');
+    } catch (_) {}
+    learnedPanel.style.display = learnedOpen ? 'flex' : 'none';
+    if (learnedOpen) renderLearnedList();
+    syncSubPanelsPos();
+  });
+  panel.querySelector('#ms-opening-skill').addEventListener('change', (e) => {
+    setOpeningSkill(e.target.value);
+    renderPrioList();
+  });
   panel.querySelector('#ms-pick-enable').checked = pickStore.enabled;
-  panel.querySelector('#ms-pick-enable').addEventListener('change', (e) => { pickStore.enabled = e.target.checked; if (!e.target.checked) clearPending(true); saveAllCfg(); });
+  panel.querySelector('#ms-pick-enable').addEventListener('change', (e) => {
+    pickStore.enabled = e.target.checked;
+    if (!e.target.checked) clearPending(true);
+    saveAllCfg();
+  });
   panel.querySelector('#ms-preview-enable').checked = Boolean(pickStore.previewPick);
-  panel.querySelector('#ms-preview-enable').addEventListener('change', (e) => { pickStore.previewPick = e.target.checked; if (!e.target.checked && pickRuntime.pending && !pickRuntime.pending.paused) clearPending(true); saveAllCfg(); });
+  panel.querySelector('#ms-preview-enable').addEventListener('change', (e) => {
+    pickStore.previewPick = e.target.checked;
+    if (!e.target.checked && pickRuntime.pending && !pickRuntime.pending.paused) clearPending(true);
+    saveAllCfg();
+  });
   panel.querySelector('#ms-dodge-enable').checked = Boolean(pickStore.dodgeEnabled);
-  panel.querySelector('#ms-dodge-enable').addEventListener('change', (e) => { pickStore.dodgeEnabled = e.target.checked; saveAllCfg(); });
+  panel.querySelector('#ms-dodge-enable').addEventListener('change', (e) => {
+    pickStore.dodgeEnabled = e.target.checked;
+    saveAllCfg();
+  });
   panel.querySelector('#ms-dodge-mode').value = pickStore.dodgeMode || 'pos';
-  panel.querySelector('#ms-dodge-mode').addEventListener('change', (e) => { pickStore.dodgeMode = e.target.value; saveAllCfg(); });
-  const marginEl = panel.querySelector('#ms-dodge-margin'); marginEl.value = String(pickStore.dodgeMargin ?? 56);
-  marginEl.addEventListener('change', (e) => { pickStore.dodgeMargin = Math.max(0, Math.min(200, Number(e.target.value) || 56)); saveAllCfg(); });
+  panel.querySelector('#ms-dodge-mode').addEventListener('change', (e) => {
+    pickStore.dodgeMode = e.target.value;
+    saveAllCfg();
+  });
+  const marginEl = panel.querySelector('#ms-dodge-margin');
+  marginEl.value = String(pickStore.dodgeMargin ?? 48);
+  marginEl.addEventListener('change', (e) => {
+    pickStore.dodgeMargin = Math.max(0, Math.min(200, Number(e.target.value) || 48));
+    saveAllCfg();
+  });
   panel.querySelector('#ms-branch-once').checked = Boolean(pickStore.branchOnce);
-  panel.querySelector('#ms-branch-once').addEventListener('change', (e) => { pickStore.branchOnce = e.target.checked; saveAllCfg(); });
+  panel.querySelector('#ms-branch-once').addEventListener('change', (e) => {
+    pickStore.branchOnce = e.target.checked;
+    saveAllCfg();
+  });
   panel.querySelector('#ms-buff-drop').checked = Boolean(pickStore.buffPreferDropRate);
-  panel.querySelector('#ms-buff-drop').addEventListener('change', (e) => { pickStore.buffPreferDropRate = e.target.checked; saveAllCfg(); });
-  const hpEl = panel.querySelector('#ms-hp-threshold'); hpEl.value = String(pickStore.hpThresholdPct ?? 60);
-  hpEl.addEventListener('change', (e) => { pickStore.hpThresholdPct = Math.max(1, Math.min(100, Number(e.target.value) || 60)); saveAllCfg(); });
+  panel.querySelector('#ms-buff-drop').addEventListener('change', (e) => {
+    pickStore.buffPreferDropRate = e.target.checked;
+    saveAllCfg();
+  });
+  const hpEl = panel.querySelector('#ms-hp-threshold');
+  hpEl.value = String(pickStore.hpThresholdPct ?? 60);
+  hpEl.addEventListener('change', (e) => {
+    pickStore.hpThresholdPct = Math.max(1, Math.min(100, Number(e.target.value) || 60));
+    saveAllCfg();
+  });
   panel.querySelector('#ms-skill-search').addEventListener('input', () => populateSkillSelect(true));
   panel.querySelector('#ms-job-scope').value = pickStore.jobScope || 'current';
-  panel.querySelector('#ms-job-scope').addEventListener('change', (e) => { pickStore.jobScope = e.target.value; saveAllCfg(); populateSkillSelect(true); });
+  panel.querySelector('#ms-job-scope').addEventListener('change', (e) => {
+    pickStore.jobScope = e.target.value;
+    saveAllCfg();
+    populateSkillSelect(true);
+  });
   panel.querySelector('#ms-kind-filter').value = pickStore.kindFilter || 'all';
-  panel.querySelector('#ms-kind-filter').addEventListener('change', (e) => { pickStore.kindFilter = e.target.value; saveAllCfg(); populateSkillSelect(true); });
+  panel.querySelector('#ms-kind-filter').addEventListener('change', (e) => {
+    pickStore.kindFilter = e.target.value;
+    saveAllCfg();
+    populateSkillSelect(true);
+  });
   panel.querySelector('#ms-skill-add').addEventListener('click', () => {
     const sel = panel.querySelector('#ms-skill-select');
     const opt = sel.options[sel.selectedIndex];
@@ -1037,7 +1399,7 @@
     const kind = opt?.dataset?.kind === 'branch' ? 'branch' : 'main';
     const list = getMainSlots();
     if (!name || list.some((x) => x.name === name) || list.length >= 4) return;
-    const defaultLv = kind === 'branch' ? 1 : (name === '毒霧' ? 6 : 99);
+    const defaultLv = kind === 'branch' ? 1 : name === '毒霧' ? 6 : 99;
     const lv = getSavedMaxLv(getJobKey(), name) ?? defaultLv;
     list.push({ name, kind, maxLv: setSavedMaxLv(getJobKey(), name, lv) });
     pickStore.byJob[getJobKey()] = list;
@@ -1045,29 +1407,129 @@
     renderPrioList();
   });
   panel.querySelector('#ms-allow-ban-reroll').checked = Boolean(pickStore.allowBanReroll);
-  panel.querySelector('#ms-allow-ban-reroll').addEventListener('change', (e) => { pickStore.allowBanReroll = e.target.checked; saveAllCfg(); });
+  panel.querySelector('#ms-allow-ban-reroll').addEventListener('change', (e) => {
+    pickStore.allowBanReroll = e.target.checked;
+    saveAllCfg();
+  });
 
-  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); const r = wrap.getBoundingClientRect(); wrap.style.left = `${r.left}px`; wrap.style.top = `${r.top}px`; wrap.style.right = 'auto'; drag = { id: e.pointerId, x: e.clientX, y: e.clientY, l: r.left, t: r.top, moved: false }; try { btn.setPointerCapture(e.pointerId); } catch (_) {} }, true);
-  btn.addEventListener('pointermove', (e) => { if (!drag || e.pointerId !== drag.id) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true; if (drag.moved) { wrap.style.left = `${drag.l + dx}px`; wrap.style.top = `${drag.t + dy}px`; syncSubPanelsPos(); } }, true);
-  const endDrag = (e) => { if (!drag || e.pointerId !== drag.id) return; if (drag.moved) { suppressClick = true; const r = wrap.getBoundingClientRect(); try { localStorage.setItem(POS_KEY, JSON.stringify({ left: r.left, top: r.top })); } catch (_) {} setTimeout(() => { suppressClick = false; }, 60); } try { btn.releasePointerCapture(e.pointerId); } catch (_) {} drag = null; };
-  btn.addEventListener('pointerup', endDrag, true); btn.addEventListener('pointercancel', endDrag, true);
-  btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (!suppressClick) { const open = panel.style.display !== 'flex'; panel.style.display = open ? 'flex' : 'none'; playTone(open ? 780 : 480, 0.06); if (open) { populateSkillSelect(true); renderPrioList(); } syncSubPanelsPos(); } }, true);
-  wrap.addEventListener('contextmenu', (e) => { e.preventDefault(); clearRunCache(getWorld()); renderLearnedList(); }, true);
+  btn.addEventListener(
+    'pointerdown',
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = wrap.getBoundingClientRect();
+      wrap.style.left = `${r.left}px`;
+      wrap.style.top = `${r.top}px`;
+      wrap.style.right = 'auto';
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, l: r.left, t: r.top, moved: false };
+      try {
+        btn.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    },
+    true
+  );
+  btn.addEventListener(
+    'pointermove',
+    (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = e.clientX - drag.x;
+      const dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (drag.moved) {
+        wrap.style.left = `${drag.l + dx}px`;
+        wrap.style.top = `${drag.t + dy}px`;
+        syncSubPanelsPos();
+      }
+    },
+    true
+  );
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (drag.moved) {
+      suppressClick = true;
+      const r = wrap.getBoundingClientRect();
+      try {
+        localStorage.setItem(POS_KEY, JSON.stringify({ left: r.left, top: r.top }));
+      } catch (_) {}
+      setTimeout(() => {
+        suppressClick = false;
+      }, 60);
+    }
+    try {
+      btn.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+    drag = null;
+  };
+  btn.addEventListener('pointerup', endDrag, true);
+  btn.addEventListener('pointercancel', endDrag, true);
+  btn.addEventListener(
+    'click',
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!suppressClick) {
+        const open = panel.style.display !== 'flex';
+        panel.style.display = open ? 'flex' : 'none';
+        playTone(open ? 780 : 480, 0.06);
+        if (open) {
+          populateSkillSelect(true);
+          renderPrioList();
+        }
+        syncSubPanelsPos();
+      }
+    },
+    true
+  );
+  wrap.addEventListener(
+    'contextmenu',
+    (e) => {
+      e.preventDefault();
+      clearRunCache(getWorld());
+      renderLearnedList();
+    },
+    true
+  );
 
-  const api = { name: APP_NAME, version: VERSION, store: pickStore, getMainSlots, getOpeningSkill, setOpeningSkill, getLearnedSkillsList, decideAndPick, dodgeHazards, getSkillCatalog, saveAllCfg, resetRun: () => { clearRunCache(getWorld()); renderLearnedList(); } };
-  window.__MS_AUX = api; window.__MS_AUTO_PICK = api;
+  const api = {
+    name: APP_NAME,
+    version: VERSION,
+    store: pickStore,
+    getMainSlots,
+    getOpeningSkill,
+    setOpeningSkill,
+    getLearnedSkillsList,
+    decideAndPick,
+    dodgeHazards,
+    getSkillCatalog,
+    saveAllCfg,
+    restoreWorldHook,
+    resetRun: () => {
+      clearRunCache(getWorld());
+      renderLearnedList();
+    },
+  };
+  window.__MS_AUX = api;
+  window.__MS_AUTO_PICK = api;
 
   const tick = () => {
-    const w = getWorld(), inStage = isInStage(w), curJob = getJobKey();
-    const { sum, keys } = getOwnedSnap(w), kills = Number(w?.kills ?? w?.killCount ?? 0);
+    const now = Date.now();
+    const w = getWorld();
+    const inStage = isInStage(w);
+    const curJob = getJobKey();
+    const { sum, keys } = getOwnedSnap(w);
+    const kills = Number(w?.kills ?? w?.killCount ?? 0);
     const runTime = Number(w?.runTime ?? w?.elapsed ?? w?.stageTime ?? w?.timer ?? 0);
     const fp = inStage ? `${w.runId || ''}|${curJob}|${w.stage ?? ''}|${w.wave ?? ''}|k${kills <= 1 ? 0 : 1}|t${runTime < 3 ? 0 : 1}` : '';
 
     if (
       (pickRuntime.lastJobKey && curJob !== pickRuntime.lastJobKey) ||
-      (inStage && ((pickRuntime.prevOwnedSum > 0 && sum === 0) || (pickRuntime.lastRunFp && fp !== pickRuntime.lastRunFp && (sum === 0 || kills <= 1)) || (pickRuntime.prevOwnedKeys && keys === '' && sum === 0)) && Date.now() - pickRuntime.lastResetAt > 900)
+      (inStage &&
+        ((pickRuntime.prevOwnedSum > 0 && sum === 0) ||
+          (pickRuntime.lastRunFp && fp !== pickRuntime.lastRunFp && (sum === 0 || kills <= 1)) ||
+          (pickRuntime.prevOwnedKeys && keys === '' && sum === 0)) &&
+        now - pickRuntime.lastResetAt > 900)
     ) {
-      pickRuntime.lastResetAt = Date.now();
+      pickRuntime.lastResetAt = now;
       clearRunCache(w);
     }
     pickRuntime.lastJobKey = curJob;
@@ -1077,10 +1539,15 @@
 
     if (inStage) {
       stagePullActive = true;
-      const { allowPotions } = pullPools(w);
-      const hp = getHpInfo(w);
-      hpBadge.textContent = `HP ${hp.pct}%`;
-      hpBadge.style.color = allowPotions ? '#ff8a80' : '#9be7a0';
+      const dropCount = Array.isArray(w.drops) ? w.drops.length : 0;
+      const pullInterval = dropCount > 250 ? 420 : 240;
+      if (now - pickRuntime.lastPullAt >= pullInterval) {
+        pickRuntime.lastPullAt = now;
+        const { allowPotions } = pullPools(w, dropCount > 350 ? 180 : 260);
+        const hp = getHpInfo(w);
+        hpBadge.textContent = `HP ${hp.pct}%`;
+        hpBadge.style.color = allowPotions ? '#ff8a80' : '#9be7a0';
+      }
       api.dodgeHazards(w);
     } else {
       stagePullActive = false;
@@ -1089,7 +1556,7 @@
     }
     btn.classList.toggle('is-active', stagePullActive);
     learnedToggle.textContent = learnedOpen ? '技能▾' : '技能▸';
-    if (panel.style.display === 'flex') renderPickStatus();
+    renderPickStatus();
     syncSubPanelsPos();
     if (learnedOpen) renderLearnedList();
     if (panel.style.display === 'flex' || (w?.data?.skills && !pickRuntime.lastCatalogSig)) populateSkillSelect(false);
@@ -1097,8 +1564,11 @@
   };
 
   window.__MS_TUN_TIMER = setInterval(tick, 180);
-  window.__MS_IC_OBS = new MutationObserver(() => { if (document.querySelector('.ic-win')) decideAndPick(); });
+  window.__MS_IC_OBS = new MutationObserver(() => {
+    if (document.querySelector('.ic-win')) decideAndPick();
+  });
   window.__MS_IC_OBS.observe(document.body, { childList: true, subtree: true });
   document.body.append(wrap, learnedPanel, panel, previewBar);
-  tick(); requestAnimationFrame(applyPos);
+  tick();
+  requestAnimationFrame(applyPos);
 })();
