@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V1.41';
+  const VERSION = 'V1.42';
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
   const PICK_CFG_KEY = 'ms:autoPickCfg:v1_final';
@@ -412,7 +412,8 @@
     const setLv = (name, lv) => {
       const key = normName(name);
       const num = Number(lv) || 0;
-      if (!key || num <= 0 || isGibberishName(name)) return;
+      // 「X」升級／啟用 是卡片或提示文字，不是分支名稱
+      if (!key || num <= 0 || isGibberishName(name) || /[「」（(]|升級|啟用/.test(String(name))) return;
       byNorm.set(key, Math.max(byNorm.get(key) || 0, num));
     };
 
