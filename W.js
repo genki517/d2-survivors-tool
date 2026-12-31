@@ -1,6 +1,7 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V1.42';
+  const VERSION = 'V2.0';
+  const MAX_SLOTS = 20;
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
   const PICK_CFG_KEY = 'ms:autoPickCfg:v1_final';
@@ -202,15 +203,12 @@
     enabled: false,
     previewPick: true,
     previewSec: 5,
-    branchBeforeUpgrade: true,
     dodgeEnabled: false,
     dodgeMode: 'pos',
     dodgeMargin: 48,
     dodgeStep: 64,
     dodgeMaxStep: 130,
     hpThresholdPct: 60,
-    branchOnce: true,
-    buffPreferDropRate: true,
     allowBanReroll: false,
     maxBanPerRun: 2,
     maxRerollPerRound: 2,
@@ -230,7 +228,6 @@
         ...saved,
         previewPick: saved.previewPick !== undefined ? Boolean(saved.previewPick) : true,
         previewSec: 5,
-        branchBeforeUpgrade: saved.branchBeforeUpgrade !== undefined ? Boolean(saved.branchBeforeUpgrade) : true,
         allowBanReroll: Boolean(saved.allowBanReroll ?? (saved.allowBanCard || saved.allowReroll)),
         byJob: { ...(saved.byJob || {}) },
         openingByJob: { ...(saved.openingByJob || {}) },
@@ -264,32 +261,40 @@
     return clamped;
   };
 
+  const getBranchNameSet = (w) =>
+    new Set(Object.values(w?.talentTree?.nodes || {}).map((n) => normName(n?.name)).filter(Boolean));
+
   function getMainSlots(persistIfChanged = false) {
+    const branchNames = getBranchNameSet(getWorld());
     const k = getJobKey();
     const raw = Array.isArray(pickStore.byJob[k]) ? pickStore.byJob[k] : [];
     let changed = false;
     const normalized = raw
-      .slice(0, 4)
+      .slice(0, MAX_SLOTS)
       .map((entry) => {
         const name = typeof entry === 'string' ? entry : String(entry?.name || '');
         if (!name) {
           changed = true;
           return null;
         }
-        const kind = entry?.kind === 'branch' ? 'branch' : 'main';
+        const savedKind = entry?.kind === 'branch' ? 'branch' : 'main';
+        const kind = branchNames.size ? (branchNames.has(normName(name)) ? 'branch' : 'main') : savedKind;
+        if (kind !== savedKind) changed = true;
+        const qp = Boolean(entry?.qp);
+        const qMin = [1, 2, 3, 4, 5].includes(Number(entry?.qMin)) ? Number(entry.qMin) : 2;
         const savedLv = getSavedMaxLv(k, name);
         const entryLv = typeof entry === 'object' ? Number(entry?.maxLv) : NaN;
-        const fallbackLv = kind === 'branch' ? 1 : name === '毒霧' ? 6 : 99;
+        const fallbackLv = name === '毒霧' ? 6 : 99;
         const maxLv = savedLv ?? (Number.isFinite(entryLv) && entryLv >= 1 && entryLv <= 99 ? entryLv : fallbackLv);
         if (maxLvMap[makeLvKey(k, name)] !== maxLv) {
           maxLvMap[makeLvKey(k, name)] = maxLv;
           changed = true;
         }
-        return { name, kind, maxLv };
+        return { name, kind, maxLv, qp, qMin };
       })
       .filter(Boolean);
     if (persistIfChanged && changed) {
-      pickStore.byJob[k] = normalized.map((x) => ({ name: x.name, kind: x.kind, maxLv: x.maxLv }));
+      pickStore.byJob[k] = normalized.map((x) => ({ ...x }));
       saveAllCfg();
     }
     return normalized;
@@ -474,8 +479,9 @@
 
   function extractCardTitle(cardText = '') {
     const lines = cardText.split('\n').map((s) => s.trim()).filter(Boolean);
-    const ignore = /^(分支|流派|形態|加成|天賦|新技能|強化·新技能|啟用|Lv\.?\s*\d+|藍色強化|綠色強化|紫色強化|金色強化|紅色強化|已啟用·升級|[123])$/i;
-    return lines.find((l) => !ignore.test(l) && l.length <= 16 && !/^\d+\./.test(l)) || lines[0] || '';
+    const ignore = /^(分支|流派|形態|加成|天賦|新技能|強化\s*[·・‧•]\s*新技能|啟用|Lv\.?\s*\d+|藍色強化|綠色強化|紫色強化|金色強化|紅色強化|已啟用\s*[·・‧•]\s*升級|[123])$/i;
+    const title = lines.find((l) => !ignore.test(l) && l.length <= 16 && !/^\d+\./.test(l)) || lines[0] || '';
+    return title.match(/「(.+?)」/)?.[1] || title;
   }
 
   function extractCardLv(text = '') {
@@ -485,28 +491,10 @@
     return mLv ? Number(mLv[1]) : 0;
   }
 
-  function detectRarity(el, text = '') {
-    for (const [rank, keys] of [
-      [5, ['紅色', '紅']],
-      [4, ['金色', '金']],
-      [3, ['紫色', '紫']],
-      [2, ['藍色', '藍']],
-      [1, ['綠色', '綠']],
-    ]) {
-      if (keys.some((k) => text.includes(`${k}強化`) || text.includes(`${k}品質`) || text.includes(`${k}稀有`))) return rank;
-    }
-    // 只看 class 名稱的完整單字，避免 src / rendered 之類的字串誤中
-    const nodes = el ? [el, ...el.querySelectorAll('[class]')] : [];
-    const words = new Set(
-      nodes.flatMap((n) => String(n.getAttribute?.('class') || '').toLowerCase().split(/[^a-z]+/))
-    );
-    const has = (...list) => list.some((k) => words.has(k));
-    if (has('myth', 'mythic', 'red', 'legend', 'legendary', 'ssr')) return 5;
-    if (has('gold', 'yellow', 'epic', 'sr')) return 4;
-    if (has('purple', 'violet', 'rare')) return 3;
-    if (has('blue', 'cyan')) return 2;
-    if (has('green', 'emerald')) return 1;
-    return 0;
+  // 品質只看卡片上的文字：綠1 < 藍2 < 紫3 < 金4 < 紅5；沒有標示為 0
+  function detectRarity(text = '') {
+    const m = String(text).match(/(綠|藍|紫|金|紅)色\s*(?:強化|品質|稀有)/);
+    return m ? '綠藍紫金紅'.indexOf(m[1]) + 1 : 0;
   }
 
   function getSkillCatalog(searchText = '', kindFilter = 'all', jobScope = 'current') {
@@ -713,7 +701,7 @@
     if (chosen.isBranch && chosen.title) {
       const nextLv = Math.max(pickRuntime.branchLevels.get(chosen.title) || 0, chosen.lv || 1);
       pickRuntime.branchLevels.set(chosen.title, nextLv);
-      if (pickStore.branchOnce || !chosen.isUnlearnedBranch) pickRuntime.pickedBranches.add(chosen.title);
+      pickRuntime.pickedBranches.add(chosen.title);
     }
     pickRuntime.lastActionAt = now;
     pickRuntime.statusText = `${reason} -> 鍵${chosen.slot}`;
@@ -747,140 +735,55 @@
     const jobKey = getJobKey();
     const ownedByName = getOwnedSkillMap(w);
     const branchLvByName = getBranchLevelMap(w);
-    const custom4 = getMainSlots().map((s) => ({ ...s, maxLv: getSavedMaxLv(jobKey, s.name) ?? s.maxLv }));
+    const custom = getMainSlots().map((s) => ({ ...s, maxLv: getSavedMaxLv(jobKey, s.name) ?? s.maxLv }));
     const openingName = getOpeningSkill();
-    const effective = [...custom4];
-
-    const matchesSkill = (c, name) => {
-      const n = normName(name);
-      return Boolean(n) && (normName(c.title) === n || normName(c.text).includes(n));
-    };
 
     const getBranchLv = (name) => {
       const key = normName(name);
       return Math.max(pickRuntime.branchLevels.get(name) || 0, branchLvByName.get(key) || 0);
     };
 
-    const isSkillLearned = (slot) => {
-      if (!slot) return false;
-      if (slot.kind === 'branch') {
-        return pickRuntime.pickedBranches.has(slot.name) || getBranchLv(slot.name) > 0;
+    const ranked = (list) => list.sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
+    const cardsFor = (s) => cards.filter((c) => normName(c.title) === normName(s.name));
+    const curLv = (s) =>
+      s.kind === 'branch' ? getBranchLv(s.name) : ownedByName.get(normName(s.name)) || 0;
+    const isLearned = (s) =>
+      curLv(s) > 0 || (s.kind === 'branch' && pickRuntime.pickedBranches.has(s.name));
+    // 卡片上的「Lv. 2 → 3」也當作目前等級的依據
+    const fromLv = (c) => Number(c.text.match(/Lv\.?\s*(\d+)\s*(?:→|->)/i)?.[1] || 0);
+    const isMaxed = (s, c) => Math.max(curLv(s), fromLv(c)) >= s.maxLv;
+    // 依清單順序找第一個有可選卡片的技能
+    const firstHit = (slotFilter, cardFilter = () => true) => {
+      for (const s of custom) {
+        if (!slotFilter(s)) continue;
+        const hit = ranked(cardsFor(s).filter((c) => !isMaxed(s, c) && cardFilter(s, c)))[0];
+        if (hit) return { s, hit };
       }
-      return (ownedByName.get(normName(slot.name)) || 0) > 0;
-    };
-
-    const canPickSlotCard = (s, c) => {
-      const ownedLv = ownedByName.get(normName(s.name)) || 0;
-      const curBrLv = getBranchLv(s.name);
-      const hasLearned = s.kind === 'branch' ? curBrLv > 0 : ownedLv > 0;
-      const maxLv = Math.max(1, Number(s.maxLv) || 1);
-      if (s.kind === 'branch' && curBrLv > 0 && pickStore.branchOnce) return false;
-      if (!hasLearned) return true;
-      const effLv = Math.max(ownedLv, curBrLv, c.isUpgrade ? (c.lv || 0) : 0);
-      return effLv < maxLv;
+      return null;
     };
 
     let chosen = null;
     let reason = '';
+    const take = (found, label) => {
+      if (chosen || !found) return;
+      chosen = found.hit;
+      reason = `${label} ${found.s.name}`;
+    };
 
-    // BUFF 寶箱：優先掉寶率/暴率10%；若沒有則直接選 #1，不執行 R 重抽
     if (isBuffBox) {
-      if (pickStore.buffPreferDropRate) {
-        const drop = cards.filter((c) => /掉寶率|尋寶|掉落|暴率|爆率|10%/.test(c.text));
-        if (drop.length) {
-          chosen = drop.sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
-          reason = 'BUFF掉寶/暴率';
-        }
-      }
-      if (!chosen) {
-        chosen = cards[0];
-        reason = 'BUFF無暴率→預設選1';
-      }
-      const action = { sig, type: 'pick', chosen, reason };
-      pickRuntime.lastDiag = {
-        version: VERSION,
-        jobKey,
-        custom4,
-        openingName,
-        sig,
-        cards: cards.map((c) => ({ slot: c.slot, title: c.title, rarity: c.rarity, isBranch: c.isBranch, isUpgrade: c.isUpgrade, lv: c.lv })),
-        decision: { type: action.type, slot: action.chosen?.slot, title: action.chosen?.title, reason: action.reason },
-        pendingPaused: Boolean(pickRuntime.pending?.paused),
-      };
-      return action;
-    }
-
-    if (openingName) {
-      const idx = effective.findIndex((x) => x.name === openingName);
-      if (idx > 0 && !isSkillLearned(effective[idx])) {
-        const [p] = effective.splice(idx, 1);
-        effective.unshift(p);
-      }
-    }
-
-    // 0) 開局首選：尚未學到前最優先（高於紫+規則）
-    if (!chosen && openingName) {
-      const opSlot = effective.find((x) => x.name === openingName);
-      if (opSlot && !isSkillLearned(opSlot)) {
-        const opHits = cards
-          .filter((c) => matchesSkill(c, opSlot.name))
-          .sort((a, b) => (normName(b.title) === normName(opSlot.name)) - (normName(a.title) === normName(opSlot.name)) || b.rarity - a.rarity || a.slot - b.slot);
-        if (opHits.length) {
-          chosen = opHits[0];
-          reason = `開局首選 ${opSlot.name}`;
-        }
-      }
-    }
-
-    // 0.5) 核心第 1 順位在紫色(3)以上時，無條件優先於分支與其他升級
-    if (!chosen && custom4.length) {
-      const lead = custom4[0];
-      const leadHits = cards
-        .filter((c) => matchesSkill(c, lead.name) && c.rarity >= 3 && canPickSlotCard(lead, c))
-        .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
-      if (leadHits.length) {
-        chosen = leadHits[0];
-        reason = `首位核心紫+優先 ${lead.name}`;
-      }
-    }
-
-    // 1) 未學分支優先於核心升級
-    if (!chosen && pickStore.branchBeforeUpgrade) {
-      const unBranch = cards
-        .filter((c) => c.isUnlearnedBranch && getBranchLv(c.title) === 0 && !pickRuntime.pickedBranches.has(c.title))
-        .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
-      if (unBranch) {
-        chosen = unBranch;
-        reason = `未學分支優先 ${unBranch.title}`;
-      }
-    }
-
-    // 2) 核心排序優先
-    if (!chosen && effective.length) {
-      for (const s of effective) {
-        const ownedLv = ownedByName.get(normName(s.name)) || 0;
-        const curBrLv = getBranchLv(s.name);
-        const hasLearned = s.kind === 'branch' ? curBrLv > 0 : ownedLv > 0;
-        const hits = cards
-          .filter((c) => matchesSkill(c, s.name) && canPickSlotCard(s, c))
-          .sort((a, b) => b.rarity - a.rarity || a.slot - b.slot);
-        if (hits.length) {
-          chosen = hits[0];
-          reason = !hasLearned ? `核心新學 ${s.name}` : `核心升級 ${s.name}`;
-          break;
-        }
-      }
-    }
-
-    // 3) 若未啟用 branchBeforeUpgrade，補未學分支
-    if (!chosen && !pickStore.branchBeforeUpgrade) {
-      const unBranch = cards
-        .filter((c) => c.isUnlearnedBranch && getBranchLv(c.title) === 0 && !pickRuntime.pickedBranches.has(c.title))
-        .sort((a, b) => b.rarity - a.rarity)[0];
-      if (unBranch) {
-        chosen = unBranch;
-        reason = `未學分支 ${unBranch.title}`;
-      }
+      // 寶箱（固定）：掉寶率/暴率優先，沒有就選 #1，不重抽
+      const drop = ranked(cards.filter((c) => /掉寶率|尋寶|掉落|暴率|爆率|10%/.test(c.text)))[0];
+      chosen = drop || cards[0];
+      reason = drop ? 'BUFF掉寶/暴率' : 'BUFF無暴率→預設選1';
+    } else {
+      // 1) 開局首選（尚未學到時）
+      take(firstHit((s) => s.name === openingName && !isLearned(s)), '開局首選');
+      // 2) 品質優先：有勾選的主技，品質達門檻且未達上限
+      take(firstHit((s) => s.kind === 'main' && s.qp, (s, c) => c.rarity >= s.qMin), '品質優先');
+      // 3) 尚未學習
+      take(firstHit((s) => !isLearned(s)), '新學');
+      // 4) 升級
+      take(firstHit((s) => isLearned(s)), '升級');
     }
 
     let action = null;
@@ -889,46 +792,43 @@
     const rerollBtn = [...win.querySelectorAll('button')].find((el) => /重抽/.test(el.innerText || ''));
 
     if (!chosen && pickStore.allowBanReroll && pickRuntime.banLeftInRun > 0 && pickRuntime.banUsedInSig < 1 && (banBtn || isBanArmed(win))) {
-      const coreNames = new Set(effective.map((s) => normName(s.name)));
-      const banCandidate = [...cards].sort((a, b) => {
-        const aCore = coreNames.has(normName(a.title)) ? 1 : 0;
-        const bCore = coreNames.has(normName(b.title)) ? 1 : 0;
-        return aCore - bCore || a.rarity - b.rarity || a.slot - b.slot;
-      })[0];
+      const listed = new Set(custom.map((s) => normName(s.name)));
+      // 清單內的技能不移除
+      const banCandidate = cards
+        .filter((c) => !listed.has(normName(c.title)))
+        .sort((a, b) => a.rarity - b.rarity || a.slot - b.slot)[0];
       if (banCandidate) {
         action = {
           sig,
           type: 'ban',
           chosen: banCandidate,
           beforeSig: cards.map((c) => `${c.slot}:${c.title}`).join('|'),
-          reason: `未中核心→移除最低品階(剩${pickRuntime.banLeftInRun})`,
+          reason: `清單未出現→移除最低品質(剩${pickRuntime.banLeftInRun})`,
           btn: banBtn || null,
         };
       }
     }
 
     if (!chosen && !action && pickStore.allowBanReroll && rerollLeft > 0 && pickRuntime.rerollsUsedInSig < (Number(pickStore.maxRerollPerRound) || 2)) {
-      action = { sig, type: 'reroll', reason: `未中核心→R重抽(剩${rerollLeft})`, btn: rerollBtn || null };
+      action = { sig, type: 'reroll', reason: `清單未出現→R重抽(剩${rerollLeft})`, btn: rerollBtn || null };
     }
 
     if (!action && !chosen) {
-      const b = cards.filter((c) => c.isBranch).sort((a, b) => b.rarity - a.rarity)[0];
-      if (b) {
-        chosen = b;
-        reason = `未中核心→已學分支 ${b.title}`;
-      }
-    }
-
-    if (!action && !chosen) {
-      chosen = [...cards].sort((a, b) => b.rarity - a.rarity || a.slot - b.slot)[0];
-      reason = custom4.length ? '未中核心→最高品階備援' : '未設核心→最高品階';
+      // 備援：避開已達目標等級的技能，也盡量不拿清單外的新主技（會占掉 4 格之一）
+      const penalty = (c) => {
+        const s = custom.find((x) => normName(x.name) === normName(c.title));
+        if (s && isMaxed(s, c)) return 2;
+        return !s && !c.isBranch && !c.isUpgrade && c.text.includes('新技能') ? 1 : 0;
+      };
+      chosen = [...cards].sort((a, b) => penalty(a) - penalty(b) || b.rarity - a.rarity || a.slot - b.slot)[0];
+      reason = custom.length ? '清單未出現→備援' : '未設清單→最高品質';
     }
 
     action = action || { sig, type: 'pick', chosen, reason };
     pickRuntime.lastDiag = {
       version: VERSION,
       jobKey,
-      custom4,
+      custom,
       openingName,
       sig,
       cards: cards.map((c) => ({ slot: c.slot, title: c.title, rarity: c.rarity, isBranch: c.isBranch, isUpgrade: c.isUpgrade, lv: c.lv })),
@@ -971,7 +871,7 @@
         slot: i + 1,
         title: extractCardTitle(text),
         text,
-        rarity: detectRarity(el, text),
+        rarity: detectRarity(text),
         isBuffBox,
         isBranch,
         isUnlearnedBranch,
@@ -1162,12 +1062,15 @@
     #ms-pull-btn.is-active { box-shadow: 0 0 12px rgba(105, 240, 174, 0.85); border-color: #b9f6ca; }
     #ms-hp-badge { white-space: nowrap; color: #9be7a0; font-size: 11px; }
     #ms-learned-toggle { padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(255, 214, 128, 0.6); background: rgba(255, 200, 90, 0.14); color: #ffe8ad; font: bold 11px "Microsoft JhengHei UI", sans-serif; cursor: pointer; }
-    #ms-pick-panel, #ms-learned-panel { position: fixed; top: 48px; right: 132px; z-index: 2147483646; width: 350px; padding: 10px; display: none; flex-direction: column; gap: 7px; background: rgba(24, 16, 10, 0.96); border: 1px solid #e6b24c; border-radius: 8px; font: 12px/1.4 "Microsoft JhengHei UI", sans-serif; color: #f3e6c8; }
+    #ms-pick-panel, #ms-learned-panel { position: fixed; top: 48px; right: 132px; z-index: 2147483646; width: 400px; max-height: calc(100vh - 70px); overflow: auto; padding: 10px; display: none; flex-direction: column; gap: 7px; background: rgba(24, 16, 10, 0.96); border: 1px solid #e6b24c; border-radius: 8px; font: 12px/1.4 "Microsoft JhengHei UI", sans-serif; color: #f3e6c8; }
     #ms-learned-panel { max-height: 220px; overflow: auto; }
     .ms-panel-title { display: flex; justify-content: space-between; align-items: center; padding-bottom: 4px; border-bottom: 1px solid rgba(230, 178, 76, 0.35); font-weight: bold; color: #ffd778; }
     #ms-pick-panel input, #ms-pick-panel select, #ms-pick-panel button { font: 12px "Microsoft JhengHei UI", sans-serif; border-radius: 4px; border: 1px solid #8f743e; background: #2b1e13; color: #f3e6c8; padding: 3px 6px; }
+    #ms-pick-panel .prio-item > * { flex-shrink: 0; }
+    #ms-pick-panel .prio-item > .prio-name { flex-shrink: 1; }
+    #ms-pick-panel .ms-drag { cursor: grab; color: #bfa97a; }
     #ms-pick-panel .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    #ms-pick-panel .prio-list { max-height: 165px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 4px; background: rgba(0, 0, 0, 0.35); border-radius: 4px; }
+    #ms-pick-panel .prio-list { max-height: 300px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 4px; background: rgba(0, 0, 0, 0.35); border-radius: 4px; }
     #ms-pick-panel .prio-item { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 3px 6px; background: #382717; border-radius: 3px; }
     #ms-pick-panel .prio-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .ms-tag-main { color: #9be7a0; font-size: 10px; margin-right: 3px; }
@@ -1308,13 +1211,13 @@
   panel.innerHTML = `
     <div class="ms-panel-title"><span>${escapeHtml(APP_NAME)} ${escapeHtml(VERSION)}</span><span id="ms-pick-job" style="color:#d4b46a;font-size:11px;">未偵測</span></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-pick-enable"> 啟用自動選技</label><label><input type="checkbox" id="ms-preview-enable"> 預覽選擇(5秒)</label></div>
-    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-branch-before-upg"> 未學分支優先於升級</label><label><input type="checkbox" id="ms-branch-once"> 分支只選1次(降權)</label></div>
-    <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-buff-drop"> BUFF寶箱優先掉寶率</label><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label></div>
+    <div class="row"><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label></div>
     <div class="row" style="justify-content:space-between;"><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">短按WASD</option></select><label>緩衝 <input type="number" id="ms-dodge-margin" min="0" max="200" style="width:52px;"></label></div>
     <div class="row"><label style="flex:1;">血量 ≤ <input type="number" id="ms-hp-threshold" min="1" max="100" style="width:52px;"> % 自動吸藥水</label></div>
     <div class="row"><label style="flex:1;">開局首選 <select id="ms-opening-skill" style="width:170px;"><option value="">依排序第 1 個</option></select></label><span id="ms-skill-count">0 筆</span></div>
     <div class="row"><input type="text" id="ms-skill-search" placeholder="搜尋中文技能/分支..." style="flex:1;min-width:110px;"><select id="ms-job-scope"><option value="current">本局/本職</option><option value="all">全職業</option></select><select id="ms-kind-filter"><option value="all">全部</option><option value="main">主技</option><option value="branch">分支</option><option value="talent">天賦</option></select></div>
-    <div class="row"><select id="ms-skill-select" style="flex:1;min-width:0;"></select><button type="button" id="ms-skill-add">加入核心(4)</button></div>
+    <div class="row"><select id="ms-skill-select" style="flex:1;min-width:0;"></select><button type="button" id="ms-skill-add">加入清單</button></div>
+    <div style="color:#bfa97a;font-size:11px;">拖曳 ☰ 排序｜右欄數字為目標等級｜「優先」＝達指定品質就先選</div>
     <div class="prio-list" id="ms-prio-list"></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-allow-ban-reroll"> 移除一張+R重抽</label><span style="color:#ffd778;font-size:11px;">移除剩 <strong id="ms-ban-left">2</strong>｜重抽剩 <strong id="ms-reroll-left">2</strong></span></div>
     <div class="row" style="justify-content:space-between;color:#bfa97a;"><span id="ms-pick-status">狀態: 待機</span><span id="ms-dodge-status">閃避: 關閉</span></div>
@@ -1419,7 +1322,7 @@
     const opening = getOpeningSkill();
     box.innerHTML = '';
     if (!list.length) {
-      box.innerHTML = '<div style="color:#9a8966;">尚未設定核心槽位（主技／分支共 4 個）</div>';
+      box.innerHTML = `<div style="color:#9a8966;">尚未設定清單（主技／分支最多 ${MAX_SLOTS} 個）</div>`;
       syncOpeningSelect();
       return;
     }
@@ -1441,11 +1344,11 @@
       };
       lvInput.addEventListener('change', commitLv);
       lvInput.addEventListener('blur', commitLv);
-      const move = (d) => {
+      const moveTo = (from, t) => {
         const cur = getMainSlots();
-        const t = idx + d;
-        if (t < 0 || t >= cur.length) return;
-        [cur[idx], cur[t]] = [cur[t], cur[idx]];
+        if (t < 0 || t >= cur.length || from < 0 || from >= cur.length || t === from) return;
+        const [item] = cur.splice(from, 1);
+        cur.splice(t, 0, item);
         pickStore.byJob[jobKey] = cur;
         saveAllCfg();
         renderPrioList();
@@ -1454,11 +1357,54 @@
       const up = document.createElement('button');
       up.type = 'button';
       up.textContent = '↑';
-      up.onclick = () => move(-1);
+      up.onclick = () => moveTo(idx, idx - 1);
       const dn = document.createElement('button');
       dn.type = 'button';
       dn.textContent = '↓';
-      dn.onclick = () => move(1);
+      dn.onclick = () => moveTo(idx, idx + 1);
+      const top = document.createElement('button');
+      top.type = 'button';
+      top.textContent = '頂';
+      top.title = '移到第 1 位';
+      top.onclick = () => moveTo(idx, 0);
+      const handle = document.createElement('span');
+      handle.textContent = '☰';
+      handle.className = 'ms-drag';
+      handle.draggable = true;
+      handle.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', `ms:${idx}`));
+      row.addEventListener('dragover', (e) => e.preventDefault());
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const m = /^ms:(\d+)$/.exec(e.dataTransfer.getData('text/plain'));
+        if (m) moveTo(Number(m[1]), idx);
+      });
+      const extra = [];
+      if (slot.kind === 'main') {
+        const label = document.createElement('label');
+        label.style.whiteSpace = 'nowrap';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'ms-qp';
+        chk.checked = slot.qp;
+        const sel = document.createElement('select');
+        sel.className = 'ms-qmin';
+        sel.innerHTML = ['綠', '藍', '紫', '金', '紅']
+          .map((t, i) => `<option value="${i + 1}" ${slot.qMin === i + 1 ? 'selected' : ''}>${t}+</option>`)
+          .join('');
+        const commitQ = () => {
+          const cur = getMainSlots();
+          if (!cur[idx]) return;
+          cur[idx].qp = chk.checked;
+          cur[idx].qMin = Number(sel.value);
+          pickStore.byJob[jobKey] = cur;
+          saveAllCfg();
+          decideAndPick(true);
+        };
+        chk.addEventListener('change', commitQ);
+        sel.addEventListener('change', commitQ);
+        label.append(chk, '優先');
+        extra.push(label, sel);
+      }
       const del = document.createElement('button');
       del.type = 'button';
       del.textContent = '移除';
@@ -1472,7 +1418,7 @@
         renderPrioList();
         decideAndPick(true);
       };
-      row.append(title, lvInput, up, dn, del);
+      row.append(handle, title, ...extra, lvInput, top, up, dn, del);
       box.appendChild(row);
     });
     syncOpeningSelect();
@@ -1541,12 +1487,6 @@
     if (!e.target.checked && pickRuntime.pending && !pickRuntime.pending.paused) clearPending(true);
     saveAllCfg();
   });
-  panel.querySelector('#ms-branch-before-upg').checked = Boolean(pickStore.branchBeforeUpgrade);
-  panel.querySelector('#ms-branch-before-upg').addEventListener('change', (e) => {
-    pickStore.branchBeforeUpgrade = e.target.checked;
-    saveAllCfg();
-    decideAndPick(true);
-  });
   panel.querySelector('#ms-dodge-enable').checked = Boolean(pickStore.dodgeEnabled);
   panel.querySelector('#ms-dodge-enable').addEventListener('change', (e) => {
     pickStore.dodgeEnabled = e.target.checked;
@@ -1561,16 +1501,6 @@
   marginEl.value = String(pickStore.dodgeMargin ?? 48);
   marginEl.addEventListener('change', (e) => {
     pickStore.dodgeMargin = Math.max(0, Math.min(200, Number(e.target.value) || 48));
-    saveAllCfg();
-  });
-  panel.querySelector('#ms-branch-once').checked = Boolean(pickStore.branchOnce);
-  panel.querySelector('#ms-branch-once').addEventListener('change', (e) => {
-    pickStore.branchOnce = e.target.checked;
-    saveAllCfg();
-  });
-  panel.querySelector('#ms-buff-drop').checked = Boolean(pickStore.buffPreferDropRate);
-  panel.querySelector('#ms-buff-drop').addEventListener('change', (e) => {
-    pickStore.buffPreferDropRate = e.target.checked;
     saveAllCfg();
   });
   const hpEl = panel.querySelector('#ms-hp-threshold');
@@ -1598,10 +1528,10 @@
     const name = sel.value;
     const kind = opt?.dataset?.kind === 'branch' ? 'branch' : 'main';
     const list = getMainSlots();
-    if (!name || list.some((x) => x.name === name) || list.length >= 4) return;
-    const defaultLv = kind === 'branch' ? 1 : name === '毒霧' ? 6 : 99;
+    if (!name || list.some((x) => x.name === name) || list.length >= MAX_SLOTS) return;
+    const defaultLv = name === '毒霧' ? 6 : 99;
     const lv = getSavedMaxLv(getJobKey(), name) ?? defaultLv;
-    list.push({ name, kind, maxLv: setSavedMaxLv(getJobKey(), name, lv) });
+    list.push({ name, kind, maxLv: setSavedMaxLv(getJobKey(), name, lv), qp: false, qMin: 2 });
     pickStore.byJob[getJobKey()] = list;
     saveAllCfg();
     renderPrioList();
