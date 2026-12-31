@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V2.0';
+  const VERSION = 'V2.4';
   const MAX_SLOTS = 20;
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
@@ -422,6 +422,21 @@
       byNorm.set(key, Math.max(byNorm.get(key) || 0, num));
     };
 
+    const talentNames = getTalentNameMap(w);
+    if (w?.runTalents && typeof w.runTalents === 'object' && talentNames.size) {
+      pickRuntime.pickedBranches.clear();
+      pickRuntime.branchLevels.clear();
+      for (const [id, lv] of Object.entries(w.runTalents)) {
+        const name = talentNames.get(id);
+        if (name && Number(lv) > 0) {
+          setLv(name, lv);
+          pickRuntime.branchLevels.set(name, Number(lv));
+        }
+      }
+      return byNorm;
+    }
+
+    // 讀不到遊戲資料時，才用下面的推測值
     for (const name of pickRuntime.pickedBranches) setLv(name, 1);
     for (const [name, lv] of pickRuntime.branchLevels.entries()) setLv(name, lv);
 
@@ -452,16 +467,6 @@
         }
         if (!hit[3]) break;
       }
-    }
-
-    // 遊戲本局實際的分支等級，以它為準（覆蓋上面的推測值）
-    const talentNames = getTalentNameMap(w);
-    for (const [id, lv] of Object.entries(w?.runTalents || {})) {
-      const name = talentNames.get(id);
-      const num = Number(lv) || 0;
-      if (!name || num <= 0) continue;
-      byNorm.set(normName(name), num);
-      pickRuntime.branchLevels.set(name, num);
     }
 
     return byNorm;
@@ -751,7 +756,12 @@
       curLv(s) > 0 || (s.kind === 'branch' && pickRuntime.pickedBranches.has(s.name));
     // 卡片上的「Lv. 2 → 3」也當作目前等級的依據
     const fromLv = (c) => Number(c.text.match(/Lv\.?\s*(\d+)\s*(?:→|->)/i)?.[1] || 0);
-    const isMaxed = (s, c) => Math.max(curLv(s), fromLv(c)) >= s.maxLv;
+    const isNewCard = (s, c) => {
+      if (fromLv(c) > 0) return false;
+      if (/(?<!已)啟用\s*Lv/i.test(c.text)) return true;
+      return !isLearned(s);
+    };
+    const isMaxed = (s, c) => !isNewCard(s, c) && Math.max(curLv(s), fromLv(c)) >= s.maxLv;
     // 依清單順序找第一個有可選卡片的技能
     const firstHit = (slotFilter, cardFilter = () => true) => {
       for (const s of custom) {
@@ -771,19 +781,20 @@
     };
 
     if (isBuffBox) {
-      // 寶箱（固定）：掉寶率/暴率優先，沒有就選 #1，不重抽
-      const drop = ranked(cards.filter((c) => /掉寶率|尋寶|掉落|暴率|爆率|10%/.test(c.text)))[0];
-      chosen = drop || cards[0];
-      reason = drop ? 'BUFF掉寶/暴率' : 'BUFF無暴率→預設選1';
+      // 寶箱（固定）：掉寶/爆率 → 冷卻時間 → #1，不重抽
+      const drop = ranked(cards.filter((c) => /掉寶|尋寶|掉落|暴率|爆率/.test(c.text)))[0];
+      const cool = ranked(cards.filter((c) => /冷卻/.test(c.text)))[0];
+      chosen = drop || cool || cards[0];
+      reason = drop ? 'BUFF掉寶/爆率' : cool ? 'BUFF冷卻時間' : 'BUFF預設選1';
     } else {
       // 1) 開局首選（尚未學到時）
-      take(firstHit((s) => s.name === openingName && !isLearned(s)), '開局首選');
+      take(firstHit((s) => s.name === openingName, isNewCard), '開局首選');
       // 2) 品質優先：有勾選的主技，品質達門檻且未達上限
       take(firstHit((s) => s.kind === 'main' && s.qp, (s, c) => c.rarity >= s.qMin), '品質優先');
       // 3) 尚未學習
-      take(firstHit((s) => !isLearned(s)), '新學');
+      take(firstHit(() => true, isNewCard), '新學');
       // 4) 升級
-      take(firstHit((s) => isLearned(s)), '升級');
+      take(firstHit(() => true, (s, c) => !isNewCard(s, c)), '升級');
     }
 
     let action = null;
@@ -814,13 +825,17 @@
     }
 
     if (!action && !chosen) {
-      // 備援：避開已達目標等級的技能，也盡量不拿清單外的新主技（會占掉 4 格之一）
+      // 備援：其他強化/分支 → 清單內已達目標(依清單順序) → 清單外的新主技(最後)
+      const slotIndex = (c) => custom.findIndex((x) => normName(x.name) === normName(c.title));
       const penalty = (c) => {
-        const s = custom.find((x) => normName(x.name) === normName(c.title));
-        if (s && isMaxed(s, c)) return 2;
-        return !s && !c.isBranch && !c.isUpgrade && c.text.includes('新技能') ? 1 : 0;
+        const i = slotIndex(c);
+        if (i >= 0) return isMaxed(custom[i], c) ? 1 : 0;
+        return !c.isBranch && !c.isUpgrade && c.text.includes('新技能') ? 2 : 0;
       };
-      chosen = [...cards].sort((a, b) => penalty(a) - penalty(b) || b.rarity - a.rarity || a.slot - b.slot)[0];
+      const order = (c) => (slotIndex(c) < 0 ? MAX_SLOTS : slotIndex(c));
+      chosen = [...cards].sort(
+        (a, b) => penalty(a) - penalty(b) || order(a) - order(b) || b.rarity - a.rarity || a.slot - b.slot
+      )[0];
       reason = custom.length ? '清單未出現→備援' : '未設清單→最高品質';
     }
 
@@ -984,7 +999,27 @@
       }
     }
 
-    for (const pool of [w.mobShots, w.enemyShots, w.bullets, w.projectiles, w.hazards, w.zones, w.impacts].filter(Array.isArray)) {
+    // 敵方飛彈：until 是遊戲時間(w.t)；hit 是命中紀錄物件，不代表飛彈已消失
+    const gameT = typeof w.t === 'number' ? w.t : null;
+    for (const s of Array.isArray(w.mobShots) ? w.mobShots : []) {
+      if (!s || s.dead || s.done || s.hit === true) continue;
+      if (typeof s.x !== 'number' || typeof s.y !== 'number') continue;
+      if (gameT !== null && typeof s.until === 'number' && s.until < gameT) continue;
+      const vx = Number(s.vx) || 0;
+      const vy = Number(s.vy) || 0;
+      // 往後看 1.2 秒（不超過飛彈剩餘時間）的飛行路線
+      const horizon = gameT !== null && typeof s.until === 'number' ? Math.min(1.2, s.until - gameT) : 1.2;
+      const x2 = s.x + vx * horizon;
+      const y2 = s.y + vy * horizon;
+      const safeR = Math.max(85, Number(s.r ?? s.radius ?? 0) || 0) + margin;
+      const seg = distToSegment(p.x, p.y, s.x, s.y, x2, y2);
+      if (seg.dist < safeR) {
+        maxPen = Math.max(maxPen, safeR - seg.dist);
+        threatsList.push({ x: s.x, y: s.y, x2, y2, weight: 4 });
+      }
+    }
+
+    for (const pool of [w.enemyShots, w.bullets, w.projectiles, w.hazards, w.zones, w.impacts].filter(Array.isArray)) {
       for (const s of pool) {
         if (!s || s.dead || s.done || s.hit || s.fromPlayer || s.isPlayer || s.friendly) continue;
         if (typeof s.x !== 'number' || typeof s.y !== 'number') continue;
@@ -1033,7 +1068,11 @@
       const dy = Math.sin(ang);
       const c = clampToArena(p.x + dx * step, p.y + dy * step, arenaHalf, 28);
       let score = 0;
-      for (const th of threatsList) score += Math.min(Math.hypot(c.x - th.x, c.y - th.y), 420) * th.weight;
+      for (const th of threatsList) {
+        // 飛彈以整條路線計分，會往路線兩側躲
+        const d = th.x2 === undefined ? Math.hypot(c.x - th.x, c.y - th.y) : distToSegment(c.x, c.y, th.x, th.y, th.x2, th.y2).dist;
+        score += Math.min(d, 420) * th.weight;
+      }
       if (arenaHalf) {
         const edgeDist = arenaHalf - Math.max(Math.abs(c.x), Math.abs(c.y));
         if (edgeDist < 48) score -= (48 - edgeDist) * 18;
@@ -1062,13 +1101,17 @@
     #ms-pull-btn.is-active { box-shadow: 0 0 12px rgba(105, 240, 174, 0.85); border-color: #b9f6ca; }
     #ms-hp-badge { white-space: nowrap; color: #9be7a0; font-size: 11px; }
     #ms-learned-toggle { padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(255, 214, 128, 0.6); background: rgba(255, 200, 90, 0.14); color: #ffe8ad; font: bold 11px "Microsoft JhengHei UI", sans-serif; cursor: pointer; }
-    #ms-pick-panel, #ms-learned-panel { position: fixed; top: 48px; right: 132px; z-index: 2147483646; width: 400px; max-height: calc(100vh - 70px); overflow: auto; padding: 10px; display: none; flex-direction: column; gap: 7px; background: rgba(24, 16, 10, 0.96); border: 1px solid #e6b24c; border-radius: 8px; font: 12px/1.4 "Microsoft JhengHei UI", sans-serif; color: #f3e6c8; }
+    #ms-pick-panel, #ms-learned-panel { position: fixed; top: 48px; right: 132px; z-index: 2147483646; width: 360px; max-width: calc(100vw - 8px); box-sizing: border-box; max-height: calc(100vh - 70px); overflow: auto; padding: 10px; display: none; flex-direction: column; gap: 7px; background: rgba(24, 16, 10, 0.96); border: 1px solid #e6b24c; border-radius: 8px; font: 12px/1.4 "Microsoft JhengHei UI", sans-serif; color: #f3e6c8; }
     #ms-learned-panel { max-height: 220px; overflow: auto; }
     .ms-panel-title { display: flex; justify-content: space-between; align-items: center; padding-bottom: 4px; border-bottom: 1px solid rgba(230, 178, 76, 0.35); font-weight: bold; color: #ffd778; }
     #ms-pick-panel input, #ms-pick-panel select, #ms-pick-panel button { font: 12px "Microsoft JhengHei UI", sans-serif; border-radius: 4px; border: 1px solid #8f743e; background: #2b1e13; color: #f3e6c8; padding: 3px 6px; }
     #ms-pick-panel .prio-item > * { flex-shrink: 0; }
     #ms-pick-panel .prio-item > .prio-name { flex-shrink: 1; }
-    #ms-pick-panel .ms-drag { cursor: grab; color: #bfa97a; }
+    #ms-pick-panel .ms-drag, #ms-pick-panel .prio-name { cursor: grab; }
+    #ms-pick-panel .ms-drag { color: #bfa97a; touch-action: none; user-select: none; padding: 4px 8px 4px 2px; font-size: 15px; }
+    #ms-pick-panel .prio-name { user-select: none; }
+    #ms-pick-panel .prio-item label input { margin: 0 2px 0 0; vertical-align: middle; }
+    #ms-pick-panel .prio-item .ms-qmin { padding: 2px; }
     #ms-pick-panel .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     #ms-pick-panel .prio-list { max-height: 300px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 4px; background: rgba(0, 0, 0, 0.35); border-radius: 4px; }
     #ms-pick-panel .prio-item { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 3px 6px; background: #382717; border-radius: 3px; }
@@ -1217,7 +1260,7 @@
     <div class="row"><label style="flex:1;">開局首選 <select id="ms-opening-skill" style="width:170px;"><option value="">依排序第 1 個</option></select></label><span id="ms-skill-count">0 筆</span></div>
     <div class="row"><input type="text" id="ms-skill-search" placeholder="搜尋中文技能/分支..." style="flex:1;min-width:110px;"><select id="ms-job-scope"><option value="current">本局/本職</option><option value="all">全職業</option></select><select id="ms-kind-filter"><option value="all">全部</option><option value="main">主技</option><option value="branch">分支</option><option value="talent">天賦</option></select></div>
     <div class="row"><select id="ms-skill-select" style="flex:1;min-width:0;"></select><button type="button" id="ms-skill-add">加入清單</button></div>
-    <div style="color:#bfa97a;font-size:11px;">拖曳 ☰ 排序｜右欄數字為目標等級｜「優先」＝達指定品質就先選</div>
+    <div style="color:#bfa97a;font-size:11px;">按住 ☰ 拖曳排序｜右欄數字為目標等級｜「優先」＝達指定品質就先選</div>
     <div class="prio-list" id="ms-prio-list"></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-allow-ban-reroll"> 移除一張+R重抽</label><span style="color:#ffd778;font-size:11px;">移除剩 <strong id="ms-ban-left">2</strong>｜重抽剩 <strong id="ms-reroll-left">2</strong></span></div>
     <div class="row" style="justify-content:space-between;color:#bfa97a;"><span id="ms-pick-status">狀態: 待機</span><span id="ms-dodge-status">閃避: 關閉</span></div>
@@ -1331,7 +1374,7 @@
       row.className = 'prio-item';
       const title = document.createElement('span');
       title.className = 'prio-name';
-      title.innerHTML = `${idx + 1}. <span class="${slot.kind === 'branch' ? 'ms-tag-branch' : 'ms-tag-main'}">[${slot.kind === 'branch' ? '分支' : '主技'}]</span>${escapeHtml(slot.name)}${opening === slot.name ? ' [開局]' : ''}`;
+      title.innerHTML = `${idx + 1}. <span class="${slot.kind === 'branch' ? 'ms-tag-branch' : 'ms-tag-main'}">[${slot.kind === 'branch' ? '分支' : '主技'}]</span>${escapeHtml(slot.name)}${opening === slot.name ? ' ★' : ''}`;
       const lvInput = document.createElement('input');
       lvInput.type = 'number';
       lvInput.min = '1';
@@ -1354,30 +1397,56 @@
         renderPrioList();
         decideAndPick(true);
       };
-      const up = document.createElement('button');
-      up.type = 'button';
-      up.textContent = '↑';
-      up.onclick = () => moveTo(idx, idx - 1);
-      const dn = document.createElement('button');
-      dn.type = 'button';
-      dn.textContent = '↓';
-      dn.onclick = () => moveTo(idx, idx + 1);
-      const top = document.createElement('button');
-      top.type = 'button';
-      top.textContent = '頂';
-      top.title = '移到第 1 位';
-      top.onclick = () => moveTo(idx, 0);
       const handle = document.createElement('span');
       handle.textContent = '☰';
       handle.className = 'ms-drag';
-      handle.draggable = true;
-      handle.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', `ms:${idx}`));
-      row.addEventListener('dragover', (e) => e.preventDefault());
-      row.addEventListener('drop', (e) => {
+      // 拖曳排序（滑鼠與觸控通用）：手機按住 ☰ 拖；電腦 ☰ 或名稱都可以
+      const startDrag = (e) => {
+        if (e.button > 0 || (e.currentTarget === title && e.pointerType !== 'mouse')) return;
         e.preventDefault();
-        const m = /^ms:(\d+)$/.exec(e.dataTransfer.getData('text/plain'));
-        if (m) moveTo(Number(m[1]), idx);
-      });
+        const grip = e.currentTarget;
+        const rows = [...box.querySelectorAll('.prio-item')];
+        let target = idx;
+        const paint = () => {
+          rows.forEach((r, i) => {
+            r.style.boxShadow = i === target && target !== idx ? `inset 0 ${target < idx ? 3 : -3}px 0 #ffd54f` : '';
+          });
+        };
+        const onMove = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          // 拖到清單上下緣時自動捲動
+          const b = box.getBoundingClientRect();
+          if (ev.clientY < b.top + 24) box.scrollTop -= 12;
+          else if (ev.clientY > b.bottom - 24) box.scrollTop += 12;
+          const y = Math.max(b.top + 1, Math.min(b.bottom - 1, ev.clientY));
+          const i = rows.findIndex((r) => {
+            const rr = r.getBoundingClientRect();
+            return y >= rr.top && y <= rr.bottom;
+          });
+          if (i >= 0) target = i;
+          paint();
+        };
+        const onEnd = (ev) => {
+          if (ev.pointerId !== e.pointerId) return;
+          grip.removeEventListener('pointermove', onMove);
+          grip.removeEventListener('pointerup', onEnd);
+          grip.removeEventListener('pointercancel', onEnd);
+          row.style.opacity = '';
+          const to = ev.type === 'pointerup' ? target : idx;
+          target = idx;
+          paint();
+          moveTo(idx, to);
+        };
+        try {
+          grip.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        row.style.opacity = '0.6';
+        grip.addEventListener('pointermove', onMove);
+        grip.addEventListener('pointerup', onEnd);
+        grip.addEventListener('pointercancel', onEnd);
+      };
+      handle.addEventListener('pointerdown', startDrag);
+      title.addEventListener('pointerdown', startDrag);
       const extra = [];
       if (slot.kind === 'main') {
         const label = document.createElement('label');
@@ -1407,7 +1476,8 @@
       }
       const del = document.createElement('button');
       del.type = 'button';
-      del.textContent = '移除';
+      del.textContent = '✕';
+      del.title = '移除';
       del.onclick = () => {
         const cur = getMainSlots();
         const [rm] = cur.splice(idx, 1);
@@ -1418,7 +1488,8 @@
         renderPrioList();
         decideAndPick(true);
       };
-      row.append(handle, title, ...extra, lvInput, top, up, dn, del);
+      title.title = slot.name;
+      row.append(handle, title, ...extra, lvInput, del);
       box.appendChild(row);
     });
     syncOpeningSelect();
