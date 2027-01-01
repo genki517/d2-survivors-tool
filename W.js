@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V2.5';
+  const VERSION = 'V2.6';
   const LAST_JOB_KEY = 'ms:lastJob:v1';
   const bootAt = Date.now();
   const MAX_SLOTS = 20;
@@ -886,7 +886,8 @@
     const banBtn = [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
     const rerollBtn = [...win.querySelectorAll('button')].find((el) => /重抽/.test(el.innerText || ''));
 
-    if (!chosen && pickStore.allowBanReroll && pickRuntime.banLeftInRun > 0 && pickRuntime.banUsedInSig < 1 && (banBtn || isBanArmed(win))) {
+    const noButtons = winText.includes('技能升級寶箱') && !banBtn && !rerollBtn;
+    if (!chosen && !noButtons && pickStore.allowBanReroll && pickRuntime.banLeftInRun > 0 && pickRuntime.banUsedInSig < 1 && (banBtn || isBanArmed(win))) {
       const listed = new Set(custom.map((s) => normName(s.name)));
       // 清單內的技能不移除
       const banCandidate = cards
@@ -904,7 +905,7 @@
       }
     }
 
-    if (!chosen && !action && pickStore.allowBanReroll && rerollLeft > 0 && pickRuntime.rerollsUsedInSig < (Number(pickStore.maxRerollPerRound) || 2)) {
+    if (!chosen && !action && !noButtons && pickStore.allowBanReroll && rerollLeft > 0 && pickRuntime.rerollsUsedInSig < (Number(pickStore.maxRerollPerRound) || 2)) {
       action = { sig, type: 'reroll', reason: `清單未出現→R重抽(剩${rerollLeft})`, btn: rerollBtn || null };
     }
 
@@ -958,7 +959,8 @@
     if (!items.length) return;
 
     const winText = (win.innerText || '').trim();
-    const isBuffBox = winText.includes('BUFF 寶箱') || winText.includes('寶箱');
+    // 「技能升級寶箱」是選技能升級，走清單順序；其他寶箱才是 BUFF 寶箱
+    const isBuffBox = winText.includes('寶箱') && !/技能升級|選一招升級/.test(winText);
     const cards = items.map((el, i) => {
       const text = (el.innerText || '').trim();
       const isUpgrade = text.includes('→') || text.includes('->') || text.includes('升級');
