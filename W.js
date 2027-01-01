@@ -1,6 +1,6 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V2.6';
+  const VERSION = 'V2.7';
   const LAST_JOB_KEY = 'ms:lastJob:v1';
   const bootAt = Date.now();
   const MAX_SLOTS = 20;
@@ -372,10 +372,8 @@
 
   function sendKey(key, code, keyCode) {
     const opts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
-    for (const target of [window, document]) {
-      target.dispatchEvent(new KeyboardEvent('keydown', opts));
-      target.dispatchEvent(new KeyboardEvent('keyup', opts));
-    }
+    document.dispatchEvent(new KeyboardEvent('keydown', opts));
+    document.dispatchEvent(new KeyboardEvent('keyup', opts));
   }
 
   function fireFullClick(el) {
@@ -727,6 +725,59 @@
 
   const KEY_MAP = { 1: ['1', 'Digit1', 49], 2: ['2', 'Digit2', 50], 3: ['3', 'Digit3', 51] };
 
+  const waitFor = async (test, timeoutMs) => {
+    const end = Date.now() + timeoutMs;
+    while (Date.now() < end) {
+      if (test()) return true;
+      await wait(80);
+    }
+    return Boolean(test());
+  };
+
+  // 移除卡片：一定要先確認遊戲進入移除模式，才點卡片
+  async function runBan(action, startSeq) {
+    const getWin = () => document.querySelector('.ic-win');
+    const stale = () => startSeq !== pickRuntime.seq || pickRuntime.lastSig !== action.sig || !getWin();
+    const giveUp = (msg) => {
+      pickRuntime.holdSig = action.sig; // 這個畫面不再自動操作，避免誤選
+      pickRuntime.statusText = msg;
+    };
+
+    await wait(500); // 卡片剛出現時先等一下
+    if (stale()) return;
+    if (!isBanArmed(getWin())) {
+      const btn =
+        action.btn && document.contains(action.btn)
+          ? action.btn
+          : [...getWin().querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
+      if (btn && !btn.disabled) btn.click();
+      else sendKey('x', 'KeyX', 88);
+    }
+    if (!(await waitFor(() => !stale() && isBanArmed(getWin()), 2500))) {
+      if (!stale()) giveUp('沒有進入移除模式，請手動處理');
+      return;
+    }
+    await wait(600);
+    if (stale() || !isBanArmed(getWin())) return;
+
+    const { slot, title } = action.chosen;
+    const card = getRowCards(getWin())[slot - 1];
+    if (!card || !normName(card.innerText).includes(normName(title))) return giveUp('卡片位置改變，請手動移除');
+    fireFullClick(card);
+
+    const done = () => !getWin() || !isBanArmed(getWin());
+    if (!(await waitFor(done, 1500))) {
+      // 點擊沒反應，且仍在移除模式，才改用數字鍵
+      if (stale()) return;
+      const [k, c, kc] = KEY_MAP[slot] || KEY_MAP[1];
+      sendKey(k, c, kc);
+      if (!(await waitFor(done, 1500))) return giveUp('移除未生效，請手動點卡或退出移除');
+    }
+    await wait(300);
+    syncCountsFromWin(getWin(), getWorld());
+    pickRuntime.statusText = `移除卡 [${title || `鍵${slot}`}] (剩${pickRuntime.banLeftInRun})`;
+  }
+
   async function executeDecision(action) {
     const startSeq = pickRuntime.seq;
     const now = Date.now();
@@ -736,42 +787,14 @@
       pickRuntime.executingAction = true;
       pickRuntime.banUsedInSig++;
       pickRuntime.lastActionAt = now;
-      const win = document.querySelector('.ic-win');
-      const beforeSig = action.beforeSig || '';
-      if (win && !isBanArmed(win)) {
-        const gameBan = action.btn || [...win.querySelectorAll('button')].find((el) => /移除一張/.test(el.innerText || ''));
-        if (gameBan && !gameBan.disabled) gameBan.click();
-        else sendKey('x', 'KeyX', 88);
-        await wait(240);
-      }
-      if (startSeq !== pickRuntime.seq || pickRuntime.lastSig !== action.sig) {
+      try {
+        await runBan(action, startSeq);
+      } finally {
         pickRuntime.executingAction = false;
-        return;
+        pickRuntime.lastActionAt = Date.now();
+        pickRuntime.settleUntil = Date.now() + 900; // 等畫面換好卡再做下一步
+        renderPickStatus();
       }
-      const targetEl = action.chosen?.el;
-      if (targetEl && document.contains(targetEl)) fireFullClick(targetEl);
-      await wait(280);
-      if (startSeq !== pickRuntime.seq || pickRuntime.lastSig !== action.sig) {
-        pickRuntime.executingAction = false;
-        return;
-      }
-      const winAfterClick = document.querySelector('.ic-win');
-      if (winAfterClick && isBanArmed(winAfterClick)) {
-        const [k, c, kc] = KEY_MAP[action.chosen?.slot] || KEY_MAP[1];
-        sendKey(k, c, kc);
-        await wait(280);
-      }
-      const winEnd = document.querySelector('.ic-win');
-      syncCountsFromWin(winEnd, getWorld());
-      const afterSig = getRowCards(winEnd)
-        .map((el, i) => `${i + 1}:${extractCardTitle((el.innerText || '').trim())}`)
-        .join('|');
-      pickRuntime.statusText =
-        !winEnd || !isBanArmed(winEnd) || (afterSig && afterSig !== beforeSig)
-          ? `移除卡 [${action.chosen?.title || `鍵${action.chosen?.slot}`}] (剩${pickRuntime.banLeftInRun})`
-          : '移除未生效，請手動點卡或退出移除';
-      pickRuntime.executingAction = false;
-      renderPickStatus();
       return;
     }
 
@@ -943,7 +966,7 @@
       clearPending(true);
       return;
     }
-    if (pickRuntime.executingAction) return;
+    if (pickRuntime.executingAction || Date.now() < (pickRuntime.settleUntil || 0)) return;
     const win = document.querySelector('.ic-win');
     if (!win) {
       clearPending(true);
@@ -1005,6 +1028,8 @@
 
     if (!forceRecompute && now - pickRuntime.lastActionAt < 350) return;
 
+    if (pickRuntime.holdSig === sig && !forceRecompute) return;
+    pickRuntime.holdSig = '';
     const action = buildDecision(win, cards, winText, isBuffBox, sig);
     const delayMs = Math.max(1000, Math.min(15000, (Number(pickStore.previewSec) || 5) * 1000));
 
