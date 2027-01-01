@@ -1,6 +1,8 @@
 (() => {
   const APP_NAME = '楓之谷輔助';
-  const VERSION = 'V2.4';
+  const VERSION = 'V2.5';
+  const LAST_JOB_KEY = 'ms:lastJob:v1';
+  const bootAt = Date.now();
   const MAX_SLOTS = 20;
   const POS_KEY = 'ms:楓之谷輔助Pos';
   const PREVIEW_POS_KEY = 'ms:楓之谷輔助PreviewPos';
@@ -114,25 +116,44 @@
           Array.isArray(k.mobShots))
     );
 
-  const nonWorldCache = new WeakSet();
-  const installWorldHook = () => {
-    if (window.__MS_WM_HOOKED) return;
-    const rawGet = window.__MS_RAW_WM_GET || WeakMap.prototype.get;
-    window.__MS_RAW_WM_GET = rawGet;
-    window.__MS_WM_HOOKED = true;
+  const acceptWorld = (k, via) => {
+    if (!window.__w) console.log(`[楓之谷輔助] 抓到遊戲資料：${((Date.now() - bootAt) / 1000).toFixed(1)} 秒（${via}）`);
+    window.__w = k;
+    window.__wSeenAt = Date.now();
+  };
 
-    WeakMap.prototype.get = function (k) {
-      const v = rawGet.call(this, k);
-      if (k && typeof k === 'object' && !nonWorldCache.has(k)) {
-        if (isWorldLike(k)) {
-          window.__w = k;
-          window.__wSeenAt = Date.now();
-        } else if (!k.player) {
-          nonWorldCache.add(k);
-        }
-      }
-      return v;
+  // 不再把「還沒有 player」的物件永久排除：遊戲資料可能在建立途中就被讀到
+  const installWorldHook = () => {
+    const raw = window.__MS_RAW_WM || {
+      get: window.__MS_RAW_WM_GET || WeakMap.prototype.get,
+      set: WeakMap.prototype.set,
+      has: WeakMap.prototype.has,
     };
+    window.__MS_RAW_WM = raw;
+    for (const name of ['get', 'set', 'has']) {
+      WeakMap.prototype[name] = function (k, ...rest) {
+        const out = raw[name].call(this, k, ...rest);
+        if (k !== window.__w && k && typeof k === 'object' && k.player && isWorldLike(k)) acceptWorld(k, `WeakMap.${name}`);
+        return out;
+      };
+    }
+  };
+
+  // 主動搜尋：遊戲沒有主動經過上面的鉤子時，從 window.app 往下找
+  const scanForWorld = () => {
+    const seen = new Set();
+    const queue = [[window.app, 0]];
+    for (let i = 0; i < queue.length && seen.size < 4000; i++) {
+      const [o, depth] = queue[i];
+      if (!o || typeof o !== 'object' || seen.has(o) || o instanceof Node || ArrayBuffer.isView(o)) continue;
+      seen.add(o);
+      try {
+        if (isWorldLike(o)) return acceptWorld(o, '主動搜尋');
+        if (depth >= 5) continue;
+        const values = o instanceof Map || o instanceof Set ? o.values() : Object.values(o);
+        for (const v of values) if (v && typeof v === 'object') queue.push([v, depth + 1]);
+      } catch (_) {}
+    }
   };
 
   installWorldHook();
@@ -248,7 +269,19 @@
     } catch (_) {}
   };
 
-  const getJobKey = () => String(getWorld()?.jobBranch || 'default').toLowerCase();
+  const getJobKey = () => {
+    const job = String(getWorld()?.jobBranch || '').toLowerCase();
+    try {
+      if (job && localStorage.getItem(LAST_JOB_KEY) !== job) localStorage.setItem(LAST_JOB_KEY, job);
+      if (job) return job;
+      const last = localStorage.getItem(LAST_JOB_KEY);
+      if (last) return last;
+    } catch (_) {}
+    if (job) return job;
+    // 第一次使用新版：只有一個職業設過清單時，就用那一個
+    const jobs = Object.keys(pickStore.byJob).filter((k) => k !== 'default' && pickStore.byJob[k]?.length);
+    return jobs.length === 1 ? jobs[0] : 'default';
+  };
   const makeLvKey = (jobKey, name) => `${jobKey}::${name}`;
   const getSavedMaxLv = (jobKey, name) => {
     const v = Number(maxLvMap[makeLvKey(jobKey, name)]);
@@ -363,21 +396,72 @@
     if (innerBtn) innerBtn.click();
   }
 
-  function pulseMoveKeys(dx, dy, holdMs = 190) {
-    if (isEditableTarget(document.activeElement)) return;
-    const presses = [];
-    if (Math.abs(dx) > 0.2) presses.push(dx > 0 ? ['d', 'KeyD', 68] : ['a', 'KeyA', 65]);
-    if (Math.abs(dy) > 0.2) presses.push(dy > 0 ? ['s', 'KeyS', 83] : ['w', 'KeyW', 87]);
-    for (const [key, code, keyCode] of presses) {
-      const opts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
-      window.dispatchEvent(new KeyboardEvent('keydown', opts));
-      document.dispatchEvent(new KeyboardEvent('keydown', opts));
+  // 像真人一樣按住方向鍵：有反應時間、不頻繁換向、威脅消失後稍等才放開
+  const MOVE_KEYS = { w: ['w', 'KeyW', 87], a: ['a', 'KeyA', 65], s: ['s', 'KeyS', 83], d: ['d', 'KeyD', 68] };
+  const mover = { held: new Set(), timers: new Map(), dir: null, startAt: 0, holdUntil: 0, releaseAt: 0 };
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const emitKey = (type, id) => {
+    const [key, code, keyCode] = MOVE_KEYS[id];
+    const opts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
+    document.dispatchEvent(new KeyboardEvent(type, opts)); // 會冒泡到 window
+  };
+  const keyLater = (id, down, delay) => {
+    clearTimeout(mover.timers.get(id));
+    mover.timers.set(
+      id,
       setTimeout(() => {
-        window.dispatchEvent(new KeyboardEvent('keyup', opts));
-        document.dispatchEvent(new KeyboardEvent('keyup', opts));
-      }, holdMs);
+        if (down === mover.held.has(id)) return;
+        down ? mover.held.add(id) : mover.held.delete(id);
+        emitKey(down ? 'keydown' : 'keyup', id);
+      }, delay)
+    );
+  };
+  function stopMoving() {
+    for (const t of mover.timers.values()) clearTimeout(t);
+    mover.timers.clear();
+    for (const id of mover.held) emitKey('keyup', id);
+    mover.held.clear();
+    mover.dir = null;
+    mover.startAt = 0;
+    mover.releaseAt = 0;
+  }
+  function relaxMoving() {
+    const now = Date.now();
+    mover.startAt = 0;
+    if (!mover.dir) return;
+    if (!mover.releaseAt) mover.releaseAt = now + rand(120, 260);
+    else if (now >= mover.releaseAt) stopMoving();
+  }
+  function steerKeys(dx, dy) {
+    if (isEditableTarget(document.activeElement)) return stopMoving();
+    const now = Date.now();
+    mover.releaseAt = 0;
+    // 取 8 方向
+    const step = Math.PI / 4;
+    const ang = Math.round(Math.atan2(dy, dx) / step) * step;
+    const next = { x: Math.round(Math.cos(ang)), y: Math.round(Math.sin(ang)) };
+    if (!mover.dir) {
+      // 反應時間
+      if (!mover.startAt) mover.startAt = now + rand(60, 140);
+      if (now < mover.startAt) return;
+    } else {
+      if (next.x === mover.dir.x && next.y === mover.dir.y) return;
+      // 按住一小段時間才換向；要掉頭時立刻反應
+      const reverse = next.x * mover.dir.x + next.y * mover.dir.y < 0;
+      if (now < mover.holdUntil && !reverse) return;
+    }
+    mover.dir = next;
+    mover.holdUntil = now + rand(220, 380);
+    const want = [];
+    if (next.x) want.push(next.x > 0 ? 'd' : 'a');
+    if (next.y) want.push(next.y > 0 ? 's' : 'w');
+    for (const id of Object.keys(MOVE_KEYS)) {
+      if (want.includes(id)) keyLater(id, true, want.indexOf(id) * rand(20, 55)); // 兩鍵不會同時按下
+      else keyLater(id, false, rand(0, 40));
     }
   }
+  cleanupFns.push(stopMoving);
+  trackListener(window, 'blur', stopMoving);
 
   function getOwnedSkillMap(w) {
     const byName = new Map();
@@ -963,10 +1047,13 @@
 
   function dodgeHazards(w = getWorld()) {
     if (!pickStore.dodgeEnabled) {
+      stopMoving();
       pickRuntime.dodgeStatus = '關閉';
       return;
     }
+    if (pickStore.dodgeMode !== 'key') stopMoving();
     if (!isInStage(w) || document.querySelector('.ic-win')) {
+      stopMoving();
       pickRuntime.dodgeStatus = '暫停';
       return;
     }
@@ -1053,6 +1140,7 @@
     }
 
     if (!threatsList.length) {
+      relaxMoving();
       pickRuntime.dodgeStatus = '安全';
       return;
     }
@@ -1077,13 +1165,15 @@
         const edgeDist = arenaHalf - Math.max(Math.abs(c.x), Math.abs(c.y));
         if (edgeDist < 48) score -= (48 - edgeDist) * 18;
       }
+      // 鍵盤模式偏好沿用目前方向，避免左右抖動
+      if (pickStore.dodgeMode === 'key' && mover.dir) {
+        score += ((dx * mover.dir.x + dy * mover.dir.y) / Math.hypot(mover.dir.x, mover.dir.y)) * step * 0.8;
+      }
       if (score > bestDir.score) bestDir = { x: dx, y: dy, score };
     }
     if (pickStore.dodgeMode === 'key') {
-      if (now - pickRuntime.lastKeyAt < 130) return;
-      pickRuntime.lastKeyAt = now;
-      pulseMoveKeys(bestDir.x, bestDir.y, step > 85 ? 250 : 170);
-      pickRuntime.dodgeStatus = `閃避(${threatsList.length}) 鍵位 ${Math.round(step)}`;
+      steerKeys(bestDir.x, bestDir.y);
+      pickRuntime.dodgeStatus = `閃避(${threatsList.length}) 鍵位`;
     } else {
       const nextPos = clampToArena(p.x + bestDir.x * step, p.y + bestDir.y * step, arenaHalf, 24);
       p.x = nextPos.x;
@@ -1255,7 +1345,7 @@
     <div class="ms-panel-title"><span>${escapeHtml(APP_NAME)} ${escapeHtml(VERSION)}</span><span id="ms-pick-job" style="color:#d4b46a;font-size:11px;">未偵測</span></div>
     <div class="row" style="justify-content:space-between;"><label><input type="checkbox" id="ms-pick-enable"> 啟用自動選技</label><label><input type="checkbox" id="ms-preview-enable"> 預覽選擇(5秒)</label></div>
     <div class="row"><label><input type="checkbox" id="ms-dodge-enable"> 自動閃避紅圈/飛彈</label></div>
-    <div class="row" style="justify-content:space-between;"><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">短按WASD</option></select><label>緩衝 <input type="number" id="ms-dodge-margin" min="0" max="200" style="width:52px;"></label></div>
+    <div class="row" style="justify-content:space-between;"><select id="ms-dodge-mode"><option value="pos">內部向量位移</option><option value="key">WASD走位(擬真)</option></select><label>緩衝 <input type="number" id="ms-dodge-margin" min="0" max="200" style="width:52px;"></label></div>
     <div class="row"><label style="flex:1;">血量 ≤ <input type="number" id="ms-hp-threshold" min="1" max="100" style="width:52px;"> % 自動吸藥水</label></div>
     <div class="row"><label style="flex:1;">開局首選 <select id="ms-opening-skill" style="width:170px;"><option value="">依排序第 1 個</option></select></label><span id="ms-skill-count">0 筆</span></div>
     <div class="row"><input type="text" id="ms-skill-search" placeholder="搜尋中文技能/分支..." style="flex:1;min-width:110px;"><select id="ms-job-scope"><option value="current">本局/本職</option><option value="all">全職業</option></select><select id="ms-kind-filter"><option value="all">全部</option><option value="main">主技</option><option value="branch">分支</option><option value="talent">天賦</option></select></div>
@@ -1349,7 +1439,11 @@
     const sig = `${Object.keys(w?.data?.skills || {}).length}|${getJobKey()}|${pickStore.jobScope}|${pickStore.kindFilter}|${search}`;
     if (!force && sig === pickRuntime.lastCatalogSig) return;
     pickRuntime.lastCatalogSig = sig;
-    panel.querySelector('#ms-pick-job').textContent = formatJobLabel(w?.jobBranch);
+    panel.querySelector('#ms-pick-job').textContent = w?.jobBranch
+      ? formatJobLabel(w.jobBranch)
+      : getJobKey() === 'default'
+        ? '讀取中…'
+        : `讀取中…（沿用 ${getJobKey()}）`;
     const catalog = getSkillCatalog(search, pickStore.kindFilter, pickStore.jobScope);
     panel.querySelector('#ms-skill-count').textContent = `${catalog.length} 筆`;
     sel.innerHTML = catalog.length
@@ -1691,8 +1785,14 @@
   window.__MS_AUX = api;
   window.__MS_AUTO_PICK = api;
 
+  let lastScanAt = 0;
   const tick = () => {
     const now = Date.now();
+    // 還沒抓到、或舊資料已不在關卡中，就主動找
+    if (now - lastScanAt > 500 && !isInStage(window.__w)) {
+      lastScanAt = now;
+      scanForWorld();
+    }
     const w = getWorld();
     const inStage = isInStage(w);
     const curJob = getJobKey();
@@ -1731,6 +1831,7 @@
       api.dodgeHazards(w);
     } else {
       stagePullActive = false;
+      stopMoving();
       hpBadge.textContent = 'HP --%';
       pickRuntime.dodgeStatus = pickStore.dodgeEnabled ? '待機' : '關閉';
     }
